@@ -635,7 +635,7 @@ jobs:
           for token in $BOOT_ARGS; do
             case "$token" in
               p1279=1) p1279_seen=$((p1279_seen+1)) ;;
-              p1279=*|p1279_*=*) echo "::error::P1279 accepts only exact p1279=1; forbids boot-time control $token"; exit 1 ;;
+              p1279=*|p1279_*=*|p12710=*|p12710_*=*) echo "::error::P1279 accepts only exact p1279=1; forbids boot-time control $token"; exit 1 ;;
               p1278=1) p1278_seen=$((p1278_seen+1)) ;;
               p1278=*|p1278_*=*) echo "::error::P1278 accepts permission-only p1278=1; forbids boot-time control $token"; exit 1 ;;
               p1277=1) p1277_seen=$((p1277_seen+1)) ;;
@@ -674,9 +674,9 @@ jobs:
             }
             p12754_revision=6
           fi
-          if [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev9 ] || [ "$p1279_seen" -ne 0 ]; then
-            [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev9 ] && [ "$p1279_seen" = 1 ] && [ "$p1278_seen" = 1 ] && [ "$p1277_seen" = 1 ] && [ "$p1277_psci_seen" = 0 ] && [ "$p12754_revision" = 6 ] ||
-              { echo '::error::P1279 requires exact Rev9 branch and one p1277=1 p1278=1 p1279=1; PSCI opt-in disabled'; exit 1; }
+          if [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev10 ] || [ "$p1279_seen" -ne 0 ]; then
+            [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev10 ] && [ "$p1279_seen" = 1 ] && [ "$p1278_seen" = 1 ] && [ "$p1277_seen" = 1 ] && [ "$p1277_psci_seen" = 0 ] && [ "$p12754_revision" = 6 ] ||
+              { echo '::error::P12710 requires exact Rev10 branch and one p1277=1 p1278=1 p1279=1; PSCI opt-in disabled'; exit 1; }
           elif [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev81 ] || [ "$p1278_seen" -ne 0 ]; then
             [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev81 ] && [ "$p1278_seen" = 1 ] && [ "$p1277_seen" = 1 ] && [ "$p1277_psci_seen" = 0 ] ||
               { echo '::error::P1278 requires exact Rev8.1 branch and one p1277=1 p1278=1; PSCI opt-in disabled'; exit 1; }
@@ -687,7 +687,7 @@ jobs:
           if [ "$p1277_seen" -ne 0 ] || [ "$p1277_psci_seen" -ne 0 ]; then
             [ "$p1277_seen" -eq 1 ] && [ "$p1277_psci_seen" -le 1 ] && [ "$p12754_revision" -eq 6 ] ||
               { echo '::error::P1277 requires exactly one p1277=1, at most one PSCI opt-in and all Rev6 prerequisites'; exit 1; }
-            [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev7 ] || { [ "$p1278_seen" = 1 ] && { [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev81 ] || { [ "$p1279_seen" = 1 ] && [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev9 ]; }; }; } || { echo '::error::P1277 requires kernel_ref=s9/p12-4-guarded-thermal-rev7'; exit 1; }
+            [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev7 ] || { [ "$p1278_seen" = 1 ] && { [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev81 ] || { [ "$p1279_seen" = 1 ] && [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev10 ]; }; }; } || { echo '::error::P1277 requires kernel_ref=s9/p12-4-guarded-thermal-rev7'; exit 1; }
             for token in $BOOT_ARGS; do
               case "$token" in
                 mali_dvs=*|mali_irq=*|p9_panel_mode=*|panel_sleep=*|sleep_cores=*|g2_bind=*)
@@ -747,7 +747,7 @@ jobs:
           if [ "$p1273_seen" -eq 1 ]; then
             # The older nested P12.4 guards use branch-name matching.
             # Never allow a SHA/other branch to bypass the complete guard set.
-            [ "$KERNEL_REF" = s9/p12-4-guarded-thermal ] || { [ "$p1277_seen" = 1 ] && { [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev7 ] || [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev81 ] || { [ "$p1279_seen" = 1 ] && [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev9 ]; }; }; } ||
+            [ "$KERNEL_REF" = s9/p12-4-guarded-thermal ] || { [ "$p1277_seen" = 1 ] && { [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev7 ] || [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev81 ] || { [ "$p1279_seen" = 1 ] && [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev10 ]; }; }; } ||
               { echo '::error::P12.7.3 requires kernel_ref=s9/p12-4-guarded-thermal'; exit 1; }
             for required in hi=2 panel=1 p122=1 p12_gpu_boot_auto=1 mali_gov=1 mali_gov_frame=450 mali_probe=1 p3power=1 max77705_fg_s=10; do
               name=${required%%=*}
@@ -861,7 +861,7 @@ jobs:
             "$W/p1278-panel"
           fi
           if [ "$p1279_seen" = 1 ]; then
-            for src in userland/src/s9_p1279_gl.h tools/tests/test-p1279-contract.js tools/tests/test_s9_p1279.c docs/s9-p1279.md; do
+            for src in userland/src/s9_p1279_gl.h tools/tests/test-p1279-contract.js tools/tests/test_s9_p1279.c docs/s9-p1279.md docs/s9-p12710.md tools/mesa/zz-p12710-import-trace.patch; do
               test -s "$W/k/$src" || { echo "::error::P1279 paired source missing: $src"; exit 1; }
             done
             node "$W/k/tools/tests/test-p1279-contract.js"
@@ -879,7 +879,7 @@ jobs:
             lock="$W/k/devices/starlte/tools/p127545-kernel.sha"
             if [ "${p1277_seen:-0}" = 1 ]; then lock="$W/k/devices/starlte/tools/p1277-kernel.sha"; fi
             if [ "${p1278_seen:-0}" = 1 ]; then lock="$W/k/devices/starlte/tools/p12781-kernel.sha"; fi
-            if [ "${p1279_seen:-0}" = 1 ]; then lock="$W/k/devices/starlte/tools/p1279-kernel.sha"; fi
+            if [ "${p1279_seen:-0}" = 1 ]; then lock="$W/k/devices/starlte/tools/p12710-kernel.sha"; fi
             test -s "$lock" || { echo '::error::P127545 missing published kernel source lock'; exit 1; }
             want=$(tr -d '\r\n' < "$lock")
             got=$(git -C "$W/k" rev-parse HEAD)
@@ -1183,7 +1183,7 @@ jobs:
               done
             fi
             if [ "${{ steps.sources.outputs.p1279 }}" = 1 ]; then
-              for sym in p1279_revision p1279_hash_mode p1279_irq_state p1279_wake0 p1279_wake24; do
+              for sym in p1279_revision p1279_hash_mode p1279_irq_state p1279_wake0 p1279_wake24 p12710_revision p12710_auto_stats p12710_wake0 p12710_wake74; do
                 grep -aq "$sym" hakios-kernel || { echo "::error::P1279 linked kernel missing $sym"; exit 1; }
               done
             fi
@@ -1291,6 +1291,12 @@ jobs:
           (source ./xnu-env.sh && cd userland && GL=1 NO_AIR=1 REST=1 ALONE=1 RC=rc.launchd BT=1 DEVICE=starlte JB_KEPT_ONLY=1 bash build.sh) > "$W/userland.log" 2>&1 ||
             { tail -100 "$W/userland.log"; find xnu-deps/build -name '*.rej' -print -exec cat {} \; 2>/dev/null; exit 1; }
           tail -5 "$W/userland.log"
+          if [ "${{ steps.sources.outputs.p1279 }}" = 1 ]; then
+            test -s userland/obj/libOSMesa.8.dylib
+            llvm-nm -gU userland/obj/libOSMesa.8.dylib > "$W/p12710-mesa-symbols.txt"
+            grep -Eq '[[:space:]]_OSMesaHakiosImportStatus$' "$W/p12710-mesa-symbols.txt" || { echo '::error::P12710 Mesa import trace export missing'; exit 1; }
+            strings userland/obj/libhakios.gl.dylib | grep -F 'p12710-seed-cost:' >/dev/null || { echo '::error::P12710 stale EAGL telemetry'; exit 1; }
+          fi
           case " $BOOT_ARGS " in
             *' p12754=1 '*)
               for bin in cputop sound_test record_test; do
@@ -1373,7 +1379,7 @@ jobs:
           (cd "$P" && sha256sum scion-exynos9810-installer-format-userdata.zip > SHA256SUMS)
           rev="${{ steps.sources.outputs.p12754_revision }}"
           [ "${{ steps.sources.outputs.p12754 }}" = 1 ] || rev=0
-          python3 -c 'import json,sys; print(json.dumps(dict(kernel_commit=sys.argv[1],installer_commit=sys.argv[2],packaging_commit=sys.argv[3],p12754_revision=int(sys.argv[4]),run_id=sys.argv[5],p1277_revision=int(sys.argv[6]),p1278_revision=int(sys.argv[7]),p1279_revision=int(sys.argv[8])),indent=2))' "$(git -C "$W/k" rev-parse HEAD)" "$GITHUB_SHA" "$(git -C "$W/pkg" rev-parse HEAD)" "$rev" "$GITHUB_RUN_ID" "$(if [ "${{ steps.sources.outputs.p1277 }}" = 1 ]; then echo 7; else echo 0; fi)" "$(if [ "${{ steps.sources.outputs.p1278 }}" = 1 ]; then echo 81; else echo 0; fi)" "$(if [ "${{ steps.sources.outputs.p1279 }}" = 1 ]; then echo 9; else echo 0; fi)" > "$P/SOURCE-MANIFEST.json"
+          python3 -c 'import json,sys; print(json.dumps(dict(kernel_commit=sys.argv[1],installer_commit=sys.argv[2],packaging_commit=sys.argv[3],p12754_revision=int(sys.argv[4]),run_id=sys.argv[5],p1277_revision=int(sys.argv[6]),p1278_revision=int(sys.argv[7]),p1279_revision=int(sys.argv[8]),p12710_revision=10 if int(sys.argv[8])==9 else 0),indent=2))' "$(git -C "$W/k" rev-parse HEAD)" "$GITHUB_SHA" "$(git -C "$W/pkg" rev-parse HEAD)" "$rev" "$GITHUB_RUN_ID" "$(if [ "${{ steps.sources.outputs.p1277 }}" = 1 ]; then echo 7; else echo 0; fi)" "$(if [ "${{ steps.sources.outputs.p1278 }}" = 1 ]; then echo 81; else echo 0; fi)" "$(if [ "${{ steps.sources.outputs.p1279 }}" = 1 ]; then echo 9; else echo 0; fi)" > "$P/SOURCE-MANIFEST.json"
           cat > "$P/README.txt" <<EOF
           Scion for the Galaxy S9 (SM-G960F), built $(date -u +%Y-%m-%d) by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
           kernel repo $(git -C "$W/k" rev-parse HEAD), device repo $GITHUB_SHA, system image to $PARTITION
