@@ -120,15 +120,17 @@ check(guard,p78+' p1278=1',rev8ref,metal,false,'P1278 requires exact Rev8.1 bran
 check(guard,p78+' p1278_panel_mode=2',rev8ref,metal,false,'forbids boot-time control');
 check(guard,p78+' p1277_psci=1',rev8ref,metal,false,'PSCI opt-in disabled');
 check(guard,p78,rev8ref,metal,false,'paired source missing');
-const p79=p78+' p1279=1',rev9ref='s9/p12-4-guarded-thermal-rev11';
+const p79=p78+' p1279=1',rev9ref='s9/p12-4-guarded-thermal-rev12';
 check(budget,p79,rev9ref,metal,true,'274 / 280 bytes');
-check(guard,p78,rev9ref,metal,false,'P12711 requires exact Rev11 branch');
-check(guard,p79,rev8ref,metal,false,'P12711 requires exact Rev11 branch');
-check(guard,p79+' p1279=1',rev9ref,metal,false,'P12711 requires exact Rev11 branch');
+check(guard,p78,rev9ref,metal,false,'P12712 requires exact Rev12 branch');
+check(guard,p79,rev8ref,metal,false,'P12712 requires exact Rev12 branch');
+check(guard,p79+' p1279=1',rev9ref,metal,false,'P12712 requires exact Rev12 branch');
 check(guard,p79+' p1279_hash_mode=2',rev9ref,metal,false,'forbids boot-time control');
 check(guard,p79+' p12711=1',rev9ref,metal,false,'forbids boot-time control');
 check(guard,p79+' p12711_hash_policy=2',rev9ref,metal,false,'forbids boot-time control');
 check(guard,p79+' p12711_ro_import=1',rev9ref,metal,false,'forbids boot-time control');
+check(guard,p79+' p12712=1',rev9ref,metal,false,'forbids boot-time control');
+check(guard,p79+' p12712_dvs_floor=800',rev9ref,metal,false,'forbids boot-time control');
 check(guard,p79+' p1277_psci=1',rev9ref,metal,false,'PSCI opt-in disabled');
 check(guard,p79,rev9ref,metal,false,'paired source missing');
 check(budget,p77+' p1277_psci=1',ref,metal,true,'271 / 280 bytes');
@@ -186,10 +188,10 @@ try{
     writeFileSync(resolve(lockDir,'p12781-kernel.sha'),K+'\n');
     checkLock('Rev8.1 exact source lock',{p1277_seen:'1',p1278_seen:'1'},true,'source lock verified');
     checkLock('Rev8 rejects kernel drift',{p1277_seen:'1',p1278_seen:'1',MOCK_KERNEL:wrong},false,'exact kernel commit mismatch');
-    checkLock('Rev11 cannot use Rev8.1 lock',{p1277_seen:'1',p1278_seen:'1',p1279_seen:'1'},false,'missing published kernel source lock');
-    writeFileSync(resolve(lockDir,'p12711-kernel.sha'),K+'\n');
-    checkLock('Rev11 exact source lock',{p1277_seen:'1',p1278_seen:'1',p1279_seen:'1'},true,'source lock verified');
-    checkLock('Rev11 rejects kernel drift',{p1277_seen:'1',p1278_seen:'1',p1279_seen:'1',MOCK_KERNEL:wrong},false,'exact kernel commit mismatch');
+    checkLock('Rev12 cannot use Rev8.1 lock',{p1277_seen:'1',p1278_seen:'1',p1279_seen:'1'},false,'missing published kernel source lock');
+    writeFileSync(resolve(lockDir,'p12712-kernel.sha'),K+'\n');
+    checkLock('Rev12 exact source lock',{p1277_seen:'1',p1278_seen:'1',p1279_seen:'1'},true,'source lock verified');
+    checkLock('Rev12 rejects kernel drift',{p1277_seen:'1',p1278_seen:'1',p1279_seen:'1',MOCK_KERNEL:wrong},false,'exact kernel commit mismatch');
 }finally{rmSync(temp,{recursive:true,force:true});}
 assert(workflow.includes('SOURCE-MANIFEST.json | cmp - "$P/SOURCE-MANIFEST.json"'));
 console.log('P1273/P1274/P12751/P12752/P12753/P12754/P127545 installer real shell negative/budget/source lock tests:',tests,'PASS (no native compiler or device test)');
