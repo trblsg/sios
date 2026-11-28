@@ -111,11 +111,12 @@ check(guard,p545,rev7ref,metal,false,'Rev7 kernel branch requires p1277=1');
 check(guard,p77,rev7ref,metal,false,'paired source missing');
 check(budget,p77,ref,metal,true,'258 / 280 bytes');
 const p78=p77+' p1278=1';
-const rev8ref='s9/p12-4-guarded-thermal-rev8';
+const rev8ref='s9/p12-4-guarded-thermal-rev81';
 check(budget,p78,rev8ref,metal,true,'266 / 280 bytes');
-check(guard,p77,rev8ref,metal,false,'P1278 requires exact Rev8 branch');
-check(guard,p78,rev7ref,metal,false,'P1278 requires exact Rev8 branch');
-check(guard,p78+' p1278=1',rev8ref,metal,false,'P1278 requires exact Rev8 branch');
+check(guard,p77,rev8ref,metal,false,'P1278 requires exact Rev8.1 branch');
+check(guard,p78,rev7ref,metal,false,'P1278 requires exact Rev8.1 branch');
+check(guard,p78,'s9/p12-4-guarded-thermal-rev8',metal,false,'P1278 requires exact Rev8.1 branch');
+check(guard,p78+' p1278=1',rev8ref,metal,false,'P1278 requires exact Rev8.1 branch');
 check(guard,p78+' p1278_panel_mode=2',rev8ref,metal,false,'forbids boot-time control');
 check(guard,p78+' p1277_psci=1',rev8ref,metal,false,'PSCI opt-in disabled');
 check(guard,p78,rev8ref,metal,false,'paired source missing');
@@ -170,7 +171,9 @@ try{
     checkLock('Rev7 rejects kernel drift',{p1277_seen:'1',MOCK_KERNEL:wrong},false,'exact kernel commit mismatch');
     checkLock('Rev8 cannot use Rev7 lock',{p1277_seen:'1',p1278_seen:'1'},false,'missing published kernel source lock');
     writeFileSync(resolve(lockDir,'p1278-kernel.sha'),K+'\n');
-    checkLock('Rev8 exact source lock',{p1277_seen:'1',p1278_seen:'1'},true,'source lock verified');
+    checkLock('Rev8.1 cannot use old Rev8 lock',{p1277_seen:'1',p1278_seen:'1'},false,'missing published kernel source lock');
+    writeFileSync(resolve(lockDir,'p12781-kernel.sha'),K+'\n');
+    checkLock('Rev8.1 exact source lock',{p1277_seen:'1',p1278_seen:'1'},true,'source lock verified');
     checkLock('Rev8 rejects kernel drift',{p1277_seen:'1',p1278_seen:'1',MOCK_KERNEL:wrong},false,'exact kernel commit mismatch');
 }finally{rmSync(temp,{recursive:true,force:true});}
 assert(workflow.includes('SOURCE-MANIFEST.json | cmp - "$P/SOURCE-MANIFEST.json"'));
