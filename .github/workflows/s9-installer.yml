@@ -635,7 +635,7 @@ jobs:
           for token in $BOOT_ARGS; do
             case "$token" in
               p1279=1) p1279_seen=$((p1279_seen+1)) ;;
-              p1279=*|p1279_*=*|p12710=*|p12710_*=*|p12711=*|p12711_*=*|p12712=*|p12712_*=*|p12713=*|p12713_*=*|p12714=*|p12714_*=*|p127141=*|p127141_*=*|p127142=*|p127142_*=*|p127143=*|p127143_*=*|p127144=*|p127144_*=*|p127145=*|p127145_*=*) echo "::error::P1279 accepts only exact p1279=1; forbids boot-time control $token"; exit 1 ;;
+              p1279=*|p1279_*=*|p12710=*|p12710_*=*|p12711=*|p12711_*=*|p12712=*|p12712_*=*|p12713=*|p12713_*=*|p12714=*|p12714_*=*|p127141=*|p127141_*=*|p127142=*|p127142_*=*|p127143=*|p127143_*=*|p127144=*|p127144_*=*|p127145=*|p127145_*=*|p127146=*|p127146_*=*) echo "::error::P1279 accepts only exact p1279=1; forbids boot-time control $token"; exit 1 ;;
               p1278=1) p1278_seen=$((p1278_seen+1)) ;;
               p1278=*|p1278_*=*) echo "::error::P1278 accepts permission-only p1278=1; forbids boot-time control $token"; exit 1 ;;
               p1277=1) p1277_seen=$((p1277_seen+1)) ;;
@@ -674,9 +674,9 @@ jobs:
             }
             p12754_revision=6
           fi
-          if [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev14-5 ] || [ "$p1279_seen" -ne 0 ]; then
-            [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev14-5 ] && [ "$p1279_seen" = 1 ] && [ "$p1278_seen" = 1 ] && [ "$p1277_seen" = 1 ] && [ "$p1277_psci_seen" = 0 ] && [ "$p12754_revision" = 6 ] ||
-              { echo '::error::P127145 requires exact Rev14.5 branch and one p1277=1 p1278=1 p1279=1; PSCI opt-in disabled'; exit 1; }
+          if [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev14-6 ] || [ "$p1279_seen" -ne 0 ]; then
+            [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev14-6 ] && [ "$p1279_seen" = 1 ] && [ "$p1278_seen" = 1 ] && [ "$p1277_seen" = 1 ] && [ "$p1277_psci_seen" = 0 ] && [ "$p12754_revision" = 6 ] ||
+              { echo '::error::P127146 requires exact Rev14.6 branch and one p1277=1 p1278=1 p1279=1; PSCI opt-in disabled'; exit 1; }
           elif [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev81 ] || [ "$p1278_seen" -ne 0 ]; then
             [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev81 ] && [ "$p1278_seen" = 1 ] && [ "$p1277_seen" = 1 ] && [ "$p1277_psci_seen" = 0 ] ||
               { echo '::error::P1278 requires exact Rev8.1 branch and one p1277=1 p1278=1; PSCI opt-in disabled'; exit 1; }
@@ -687,7 +687,7 @@ jobs:
           if [ "$p1277_seen" -ne 0 ] || [ "$p1277_psci_seen" -ne 0 ]; then
             [ "$p1277_seen" -eq 1 ] && [ "$p1277_psci_seen" -le 1 ] && [ "$p12754_revision" -eq 6 ] ||
               { echo '::error::P1277 requires exactly one p1277=1, at most one PSCI opt-in and all Rev6 prerequisites'; exit 1; }
-            [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev7 ] || { [ "$p1278_seen" = 1 ] && { [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev81 ] || { [ "$p1279_seen" = 1 ] && [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev14-5 ]; }; }; } || { echo '::error::P1277 requires kernel_ref=s9/p12-4-guarded-thermal-rev7'; exit 1; }
+            [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev7 ] || { [ "$p1278_seen" = 1 ] && { [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev81 ] || { [ "$p1279_seen" = 1 ] && [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev14-6 ]; }; }; } || { echo '::error::P1277 requires kernel_ref=s9/p12-4-guarded-thermal-rev7'; exit 1; }
             for token in $BOOT_ARGS; do
               case "$token" in
                 mali_dvs=*|mali_irq=*|p9_panel_mode=*|panel_sleep=*|sleep_cores=*|g2_bind=*)
@@ -747,7 +747,7 @@ jobs:
           if [ "$p1273_seen" -eq 1 ]; then
             # The older nested P12.4 guards use branch-name matching.
             # Never allow a SHA/other branch to bypass the complete guard set.
-            [ "$KERNEL_REF" = s9/p12-4-guarded-thermal ] || { [ "$p1277_seen" = 1 ] && { [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev7 ] || [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev81 ] || { [ "$p1279_seen" = 1 ] && [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev14-5 ]; }; }; } ||
+            [ "$KERNEL_REF" = s9/p12-4-guarded-thermal ] || { [ "$p1277_seen" = 1 ] && { [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev7 ] || [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev81 ] || { [ "$p1279_seen" = 1 ] && [ "$KERNEL_REF" = s9/p12-4-guarded-thermal-rev14-6 ]; }; }; } ||
               { echo '::error::P12.7.3 requires kernel_ref=s9/p12-4-guarded-thermal'; exit 1; }
             for required in hi=2 panel=1 p122=1 p12_gpu_boot_auto=1 mali_gov=1 mali_gov_frame=450 mali_probe=1 p3power=1 max77705_fg_s=10; do
               name=${required%%=*}
@@ -861,7 +861,7 @@ jobs:
             "$W/p1278-panel"
           fi
           if [ "$p1279_seen" = 1 ]; then
-            for src in userland/src/s9_p1279_gl.h tools/tests/test-p1279-contract.js tools/tests/test_s9_p1279.c docs/s9-p1279.md docs/s9-p12710.md tools/mesa/zz-p12710-import-trace.patch userland/src/s9_p12711_fallback.h tools/tests/test-p12711-contract.js tools/tests/test_s9_p12711.c docs/s9-p12711.md tools/tests/test-p12712-contract.js docs/s9-p12712.md tools/tests/test-p12713-contract.js tools/tests/test_s9_p12713_ufs.c docs/s9-p12713.md drivers/power/exynos/hakios.p12713_floor.h drivers/power/exynos/hakios.p12713_ufs.h docs/s9-p12714.md drivers/power/hakios.p12714_policy.h xnu/p12714-vsync.mjs tools/tests/test-p12714-contract.js tools/tests/test_s9_p12714.c docs/s9-p127141.md tools/tests/test-p127141-contract.js userland/rc.jobs.rev141 docs/s9-p127142.md drivers/power/max77705/hakios.p127142_charge.h userland/src/p127142_var_policy.h tools/tests/test-p127142-contract.js tools/tests/test_s9_p127142.c docs/s9-p127143.md tools/tests/test-p127143-contract.js docs/s9-p127144.md tools/tests/test-p127144-contract.js docs/s9-p127145.md tools/tests/test-p127145-contract.js tools/tests/test-p127145-hold.js; do
+            for src in userland/src/s9_p1279_gl.h tools/tests/test-p1279-contract.js tools/tests/test_s9_p1279.c docs/s9-p1279.md docs/s9-p12710.md tools/mesa/zz-p12710-import-trace.patch userland/src/s9_p12711_fallback.h tools/tests/test-p12711-contract.js tools/tests/test_s9_p12711.c docs/s9-p12711.md tools/tests/test-p12712-contract.js docs/s9-p12712.md tools/tests/test-p12713-contract.js tools/tests/test_s9_p12713_ufs.c docs/s9-p12713.md drivers/power/exynos/hakios.p12713_floor.h drivers/power/exynos/hakios.p12713_ufs.h docs/s9-p12714.md drivers/power/hakios.p12714_policy.h xnu/p12714-vsync.mjs tools/tests/test-p12714-contract.js tools/tests/test_s9_p12714.c docs/s9-p127141.md tools/tests/test-p127141-contract.js userland/rc.jobs.rev141 docs/s9-p127142.md drivers/power/max77705/hakios.p127142_charge.h userland/src/p127142_var_policy.h tools/tests/test-p127142-contract.js tools/tests/test_s9_p127142.c docs/s9-p127143.md tools/tests/test-p127143-contract.js docs/s9-p127144.md tools/tests/test-p127144-contract.js docs/s9-p127145.md tools/tests/test-p127145-contract.js tools/tests/test-p127145-hold.js docs/s9-p127146.md tools/tests/test-p127146-contract.js tools/tests/test-p127146-rx.js tools/tests/test-p127146-replay.js tools/tests/test_s9_p127146.c; do
               test -s "$W/k/$src" || { echo "::error::P1279 paired source missing: $src"; exit 1; }
             done
             node "$W/k/tools/tests/test-p1279-contract.js"
@@ -885,6 +885,15 @@ jobs:
             node "$W/k/tools/tests/test-p127145-hold.js" "$W/p127145-hold.c"
             cc -std=c11 -O2 -UNDEBUG -Wall -Wextra -Werror -I "$W/k/drivers/display" "$W/p127145-hold.c" -o "$W/p127145-hold"
             "$W/p127145-hold"
+            node "$W/k/tools/tests/test-p127146-contract.js"
+            cc -std=c11 -O2 -UNDEBUG -Wall -Wextra -Werror "$W/k/tools/tests/test_s9_p127146.c" -o "$W/p127146-panel"
+            "$W/p127146-panel"
+            node "$W/k/tools/tests/test-p127146-rx.js" "$W/p127146-rx.c"
+            cc -std=c11 -O2 -UNDEBUG -Wall -Wextra -Werror -I "$W/k/drivers/display" "$W/p127146-rx.c" -o "$W/p127146-rx"
+            "$W/p127146-rx"
+            node "$W/k/tools/tests/test-p127146-replay.js" "$W/p127146-replay.c"
+            cc -std=c11 -O2 -UNDEBUG -Wall -Wextra -Werror "$W/p127146-replay.c" -o "$W/p127146-replay"
+            "$W/p127146-replay"
             python3 "$W/k/tools/tests/test_p125_timer_observer.py"
             cc -std=c11 -O2 -UNDEBUG -Wall -Wextra "$W/k/tools/tests/test_s9_p127142.c" -o "$W/p127142-policy"
             "$W/p127142-policy"
@@ -900,7 +909,7 @@ jobs:
             lock="$W/k/devices/starlte/tools/p127545-kernel.sha"
             if [ "${p1277_seen:-0}" = 1 ]; then lock="$W/k/devices/starlte/tools/p1277-kernel.sha"; fi
             if [ "${p1278_seen:-0}" = 1 ]; then lock="$W/k/devices/starlte/tools/p12781-kernel.sha"; fi
-            if [ "${p1279_seen:-0}" = 1 ]; then lock="$W/k/devices/starlte/tools/p127145-kernel.sha"; fi
+            if [ "${p1279_seen:-0}" = 1 ]; then lock="$W/k/devices/starlte/tools/p127146-kernel.sha"; fi
             test -s "$lock" || { echo '::error::P127545 missing published kernel source lock'; exit 1; }
             want=$(tr -d '\r\n' < "$lock")
             got=$(git -C "$W/k" rev-parse HEAD)
@@ -1204,7 +1213,7 @@ jobs:
               done
             fi
             if [ "${{ steps.sources.outputs.p1279 }}" = 1 ]; then
-              for sym in p1279_revision p1279_hash_mode p1279_irq_state p1279_wake0 p1279_wake24 p12710_revision p12710_auto_stats p12710_wake0 p12710_wake74 p12711_revision p12711_hash_policy p12711_ro_import p12711_ro_stats p12711_pilot_owner p12712_revision p12712_gpu_floor p12712_dvs_floor p12712_gpu_stats p12712_big_touch p12712_big_frame p12712_tail_stats p12712_idle_stats p12712_var_sync p12712_wifi p12712_wifi_stats p12712_shub p12712_shub_stats p12712_mfc p12712_mfc_stats p12712_backing0 p12712_backing3 p12713_revision p12713_big_off p12713_ufs_hold p12713_ufs_stats p12713_idle_stats p12713_wifi_stats p12713_shub_stats p12713_gpu_anim p12713_gpu_stats p12714_revision p12714_thermal_stats p12714_fps p12714_pacing_stats p12714_gpu_stats p12714_mfc_stats p12714_wifi_ack p127141_revision p127141_policy_stats p127141_metal_pacing p127142_revision p127142_burst p127142_cpu_idle p127142_charger p127142_charger_stats p127142_shub_owners p127143_revision p127143_cpu_only p127143_panel_stats p127143_shub_mag p127143_shub_rates p127143_bus_plan p127143_charger_plan p127144_revision p127144_panel_stats p127145_revision p127145_dpu_stats; do
+              for sym in p1279_revision p1279_hash_mode p1279_irq_state p1279_wake0 p1279_wake24 p12710_revision p12710_auto_stats p12710_wake0 p12710_wake74 p12711_revision p12711_hash_policy p12711_ro_import p12711_ro_stats p12711_pilot_owner p12712_revision p12712_gpu_floor p12712_dvs_floor p12712_gpu_stats p12712_big_touch p12712_big_frame p12712_tail_stats p12712_idle_stats p12712_var_sync p12712_wifi p12712_wifi_stats p12712_shub p12712_shub_stats p12712_mfc p12712_mfc_stats p12712_backing0 p12712_backing3 p12713_revision p12713_big_off p12713_ufs_hold p12713_ufs_stats p12713_idle_stats p12713_wifi_stats p12713_shub_stats p12713_gpu_anim p12713_gpu_stats p12714_revision p12714_thermal_stats p12714_fps p12714_pacing_stats p12714_gpu_stats p12714_mfc_stats p12714_wifi_ack p127141_revision p127141_policy_stats p127141_metal_pacing p127142_revision p127142_burst p127142_cpu_idle p127142_charger p127142_charger_stats p127142_shub_owners p127143_revision p127143_cpu_only p127143_panel_stats p127143_shub_mag p127143_shub_rates p127143_bus_plan p127143_charger_plan p127144_revision p127144_panel_stats p127145_revision p127145_dpu_stats p127146_revision p127146_panel_stats p127146_profile p127146_probe; do
                 grep -aq "$sym" hakios-kernel || { echo "::error::P1279 linked kernel missing $sym"; exit 1; }
               done
             fi
@@ -1420,7 +1429,7 @@ jobs:
           (cd "$P" && sha256sum scion-exynos9810-installer-format-userdata.zip > SHA256SUMS)
           rev="${{ steps.sources.outputs.p12754_revision }}"
           [ "${{ steps.sources.outputs.p12754 }}" = 1 ] || rev=0
-          python3 -c 'import json,sys; print(json.dumps(dict(kernel_commit=sys.argv[1],installer_commit=sys.argv[2],packaging_commit=sys.argv[3],p12754_revision=int(sys.argv[4]),run_id=sys.argv[5],p1277_revision=int(sys.argv[6]),p1278_revision=int(sys.argv[7]),p1279_revision=int(sys.argv[8]),p12710_revision=10 if int(sys.argv[8])==9 else 0,p12711_revision=11 if int(sys.argv[8])==9 else 0,p12712_revision=12 if int(sys.argv[8])==9 else 0,p12713_revision=13 if int(sys.argv[8])==9 else 0,p12714_revision=14 if int(sys.argv[8])==9 else 0,p127141_revision=141 if int(sys.argv[8])==9 else 0,p127142_revision=142 if int(sys.argv[8])==9 else 0,p127143_revision=143 if int(sys.argv[8])==9 else 0,p127144_revision=144 if int(sys.argv[8])==9 else 0,p127145_revision=145 if int(sys.argv[8])==9 else 0),indent=2))' "$(git -C "$W/k" rev-parse HEAD)" "$GITHUB_SHA" "$(git -C "$W/pkg" rev-parse HEAD)" "$rev" "$GITHUB_RUN_ID" "$(if [ "${{ steps.sources.outputs.p1277 }}" = 1 ]; then echo 7; else echo 0; fi)" "$(if [ "${{ steps.sources.outputs.p1278 }}" = 1 ]; then echo 81; else echo 0; fi)" "$(if [ "${{ steps.sources.outputs.p1279 }}" = 1 ]; then echo 9; else echo 0; fi)" > "$P/SOURCE-MANIFEST.json"
+          python3 -c 'import json,sys; print(json.dumps(dict(kernel_commit=sys.argv[1],installer_commit=sys.argv[2],packaging_commit=sys.argv[3],p12754_revision=int(sys.argv[4]),run_id=sys.argv[5],p1277_revision=int(sys.argv[6]),p1278_revision=int(sys.argv[7]),p1279_revision=int(sys.argv[8]),p12710_revision=10 if int(sys.argv[8])==9 else 0,p12711_revision=11 if int(sys.argv[8])==9 else 0,p12712_revision=12 if int(sys.argv[8])==9 else 0,p12713_revision=13 if int(sys.argv[8])==9 else 0,p12714_revision=14 if int(sys.argv[8])==9 else 0,p127141_revision=141 if int(sys.argv[8])==9 else 0,p127142_revision=142 if int(sys.argv[8])==9 else 0,p127143_revision=143 if int(sys.argv[8])==9 else 0,p127144_revision=144 if int(sys.argv[8])==9 else 0,p127145_revision=145 if int(sys.argv[8])==9 else 0,p127146_revision=146 if int(sys.argv[8])==9 else 0),indent=2))' "$(git -C "$W/k" rev-parse HEAD)" "$GITHUB_SHA" "$(git -C "$W/pkg" rev-parse HEAD)" "$rev" "$GITHUB_RUN_ID" "$(if [ "${{ steps.sources.outputs.p1277 }}" = 1 ]; then echo 7; else echo 0; fi)" "$(if [ "${{ steps.sources.outputs.p1278 }}" = 1 ]; then echo 81; else echo 0; fi)" "$(if [ "${{ steps.sources.outputs.p1279 }}" = 1 ]; then echo 9; else echo 0; fi)" > "$P/SOURCE-MANIFEST.json"
           cat > "$P/README.txt" <<EOF
           Scion for the Galaxy S9 (SM-G960F), built $(date -u +%Y-%m-%d) by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
           kernel repo $(git -C "$W/k" rev-parse HEAD), device repo $GITHUB_SHA, system image to $PARTITION
