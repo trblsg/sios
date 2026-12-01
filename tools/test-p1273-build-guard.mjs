@@ -120,11 +120,11 @@ check(guard,p78+' p1278=1',rev8ref,metal,false,'P1278 requires exact Rev8.1 bran
 check(guard,p78+' p1278_panel_mode=2',rev8ref,metal,false,'forbids boot-time control');
 check(guard,p78+' p1277_psci=1',rev8ref,metal,false,'PSCI opt-in disabled');
 check(guard,p78,rev8ref,metal,false,'paired source missing');
-const p79=p78+' p1279=1',rev9ref='s9/p12-4-guarded-thermal-rev14-6-1';
+const p79=p78+' p1279=1',rev9ref='s9/p12-4-guarded-thermal-rev14-6-2';
 check(budget,p79,rev9ref,metal,true,'274 / 280 bytes');
-check(guard,p78,rev9ref,metal,false,'P1271461 requires exact Rev14.6.1 branch');
-check(guard,p79,rev8ref,metal,false,'P1271461 requires exact Rev14.6.1 branch');
-check(guard,p79+' p1279=1',rev9ref,metal,false,'P1271461 requires exact Rev14.6.1 branch');
+check(guard,p78,rev9ref,metal,false,'P1271462 requires exact Rev14.6.2 branch');
+check(guard,p79,rev8ref,metal,false,'P1271462 requires exact Rev14.6.2 branch');
+check(guard,p79+' p1279=1',rev9ref,metal,false,'P1271462 requires exact Rev14.6.2 branch');
 check(guard,p79+' p1279_hash_mode=2',rev9ref,metal,false,'forbids boot-time control');
 check(guard,p79+' p12711=1',rev9ref,metal,false,'forbids boot-time control');
 check(guard,p79+' p12711_hash_policy=2',rev9ref,metal,false,'forbids boot-time control');
@@ -148,14 +148,17 @@ check(guard,p79+' p127146_profile=1',rev9ref,metal,false,'forbids boot-time cont
 check(guard,p79+' p127146_probe=3',rev9ref,metal,false,'forbids boot-time control');
 check(guard,p79+' p1271461=1',rev9ref,metal,false,'forbids boot-time control');
 check(guard,p79+' p1271461_rx_stats=1',rev9ref,metal,false,'forbids boot-time control');
-check(guard,p79,'s9/p12-4-guarded-thermal-rev14-6',metal,false,'P1271461 requires exact Rev14.6.1 branch');
-check(guard,p79,'s9/p12-4-guarded-thermal-rev14-5',metal,false,'P1271461 requires exact Rev14.6.1 branch');
-check(guard,p79,'s9/p12-4-guarded-thermal-rev14-4',metal,false,'P1271461 requires exact Rev14.6.1 branch');
-check(guard,p79,'s9/p12-4-guarded-thermal-rev14-3',metal,false,'P1271461 requires exact Rev14.6.1 branch');
-check(guard,p79,'s9/p12-4-guarded-thermal-rev14-2',metal,false,'P1271461 requires exact Rev14.6.1 branch');
-check(guard,p79,'s9/p12-4-guarded-thermal-rev14-1',metal,false,'P1271461 requires exact Rev14.6.1 branch');
-check(guard,p79,'s9/p12-4-guarded-thermal-rev14',metal,false,'P1271461 requires exact Rev14.6.1 branch');
-check(guard,p79,'s9/p12-4-guarded-thermal-rev13',metal,false,'P1271461 requires exact Rev14.6.1 branch');
+check(guard,p79+' p1271462=1',rev9ref,metal,false,'forbids boot-time control');
+check(guard,p79+' p1271462_guard_stats=1',rev9ref,metal,false,'forbids boot-time control');
+check(guard,p79,'s9/p12-4-guarded-thermal-rev14-6-1',metal,false,'P1271462 requires exact Rev14.6.2 branch');
+check(guard,p79,'s9/p12-4-guarded-thermal-rev14-6',metal,false,'P1271462 requires exact Rev14.6.2 branch');
+check(guard,p79,'s9/p12-4-guarded-thermal-rev14-5',metal,false,'P1271462 requires exact Rev14.6.2 branch');
+check(guard,p79,'s9/p12-4-guarded-thermal-rev14-4',metal,false,'P1271462 requires exact Rev14.6.2 branch');
+check(guard,p79,'s9/p12-4-guarded-thermal-rev14-3',metal,false,'P1271462 requires exact Rev14.6.2 branch');
+check(guard,p79,'s9/p12-4-guarded-thermal-rev14-2',metal,false,'P1271462 requires exact Rev14.6.2 branch');
+check(guard,p79,'s9/p12-4-guarded-thermal-rev14-1',metal,false,'P1271462 requires exact Rev14.6.2 branch');
+check(guard,p79,'s9/p12-4-guarded-thermal-rev14',metal,false,'P1271462 requires exact Rev14.6.2 branch');
+check(guard,p79,'s9/p12-4-guarded-thermal-rev13',metal,false,'P1271462 requires exact Rev14.6.2 branch');
 check(guard,p79+' p1277_psci=1',rev9ref,metal,false,'PSCI opt-in disabled');
 check(guard,p79,rev9ref,metal,false,'paired source missing');
 check(budget,p77+' p1277_psci=1',ref,metal,true,'271 / 280 bytes');
@@ -176,7 +179,7 @@ assert(workflow.includes('P127545 native linked EFI marker verified'));
 // Execute the actual source-lock shell block with synthetic git identities.
 // Only the test-created scratch directory is removed.
 const lockStart=workflow.indexOf('          if [ "$p12754_seen" = 1 ] && [ "$p12754_revision" = 6 ]; then');
-const lockEnd=workflow.indexOf('          # Only sync optional devices',lockStart);
+const lockEnd=workflow.indexOf('          if [ "$p1279_seen" = 1 ]; then\n            xnu_lock=',lockStart);
 assert(lockStart>=0&&lockEnd>lockStart);
 const lockBlock=workflow.slice(lockStart,lockEnd);
 const temp=mkdtempSync(resolve('tools','.p545-lock-test-'));
@@ -213,10 +216,33 @@ try{
     writeFileSync(resolve(lockDir,'p12781-kernel.sha'),K+'\n');
     checkLock('Rev8.1 exact source lock',{p1277_seen:'1',p1278_seen:'1'},true,'source lock verified');
     checkLock('Rev8 rejects kernel drift',{p1277_seen:'1',p1278_seen:'1',MOCK_KERNEL:wrong},false,'exact kernel commit mismatch');
-    checkLock('Rev14.6.1 cannot use Rev8.1 lock',{p1277_seen:'1',p1278_seen:'1',p1279_seen:'1'},false,'missing published kernel source lock');
-    writeFileSync(resolve(lockDir,'p1271461-kernel.sha'),K+'\n');
-    checkLock('Rev14.6.1 exact source lock',{p1277_seen:'1',p1278_seen:'1',p1279_seen:'1'},true,'source lock verified');
-    checkLock('Rev14.6.1 rejects kernel drift',{p1277_seen:'1',p1278_seen:'1',p1279_seen:'1',MOCK_KERNEL:wrong},false,'exact kernel commit mismatch');
+    checkLock('Rev14.6.2 cannot use Rev8.1 lock',{p1277_seen:'1',p1278_seen:'1',p1279_seen:'1'},false,'missing published kernel source lock');
+    writeFileSync(resolve(lockDir,'p1271462-kernel.sha'),K+'\n');
+    checkLock('Rev14.6.2 exact source lock',{p1277_seen:'1',p1278_seen:'1',p1279_seen:'1'},true,'source lock verified');
+    checkLock('Rev14.6.2 rejects kernel drift',{p1277_seen:'1',p1278_seen:'1',p1279_seen:'1',MOCK_KERNEL:wrong},false,'exact kernel commit mismatch');
+    // Actual paired source shell block, with network/compiler operations
+    // stubbed; separately the actual C++ fixture is compiled in CI.
+    const xEnd=workflow.indexOf('          # Only sync optional devices',lockEnd);
+    const xBlock=workflow.slice(lockEnd,xEnd);
+    const X='cb31ff14801b1807b0f5f33ca2b08628ecbe022e',blob='328b458c334dcc12f51b065c2851356687d5d5c5';
+    const profileDir=resolve(temp,'k/profiles');mkdirSync(profileDir,{recursive:true});
+    const config='xnu_fork https://github.com/trblsg/xnu.git\nfork_branch s9/p1271462-sleep-guard\nfork_commit '+X+'\n';
+    writeFileSync(resolve(profileDir,'ios-16.5.conf'),config);
+    const xShim='curl() { printf "network stub\\n"; }\ngit() { printf "%s\\n" "$MOCK_BLOB"; }\nnode() { :; }\nc++() { printf "#!/bin/sh\\nexit 0\\n" > "$W/p1271462-guard"; chmod +x "$W/p1271462-guard"; }\n';
+    function checkX(label,env,ok,marker){
+        const r=spawnSync(bash,['-eu','-o','pipefail','-s'],{input:xShim+xBlock,encoding:'utf8',env:{...process.env,W,p1279_seen:'1',MOCK_BLOB:blob,...env}});
+        if(r.error)throw r.error;
+        assert.equal(r.status===0,ok,label+': '+r.stdout+r.stderr);
+        assert((r.stdout+r.stderr).includes(marker),label+': '+r.stdout+r.stderr);console.log('PASS',label);tests++;
+    }
+    checkX('Rev1462 missing XNU lock',{},false,'missing Rev1462 XNU source lock');
+    writeFileSync(resolve(lockDir,'p1271462-xnu.sha'),X+'\n');
+    checkX('Rev1462 exact XNU pair',{},true,'paired XNU source lock verified');
+    checkX('Rev1462 rejects framebuffer drift',{MOCK_BLOB:wrong},false,'native framebuffer blob mismatch');
+    writeFileSync(resolve(profileDir,'ios-16.5.conf'),config.replace(X,wrong));
+    checkX('Rev1462 rejects XNU SHA drift',{},false,'XNU profile mismatch');
+    writeFileSync(resolve(profileDir,'ios-16.5.conf'),config.replace('trblsg/xnu','ananjaser1211/xnu'));
+    checkX('Rev1462 rejects XNU repo drift',{},false,'XNU profile mismatch');
 }finally{rmSync(temp,{recursive:true,force:true});}
 assert(workflow.includes('SOURCE-MANIFEST.json | cmp - "$P/SOURCE-MANIFEST.json"'));
 console.log('P1273/P1274/P12751/P12752/P12753/P12754/P127545 installer real shell negative/budget/source lock tests:',tests,'PASS (no native compiler or device test)');
