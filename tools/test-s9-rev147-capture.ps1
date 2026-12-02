@@ -78,7 +78,7 @@ Assert-Value $script:writes 3 'denied write count'
 'PASS one-shot writes, no automatic retry'
 
 $before=@{
-    p127147_revision='147';p1273_boot_identity='version=1 nonce=1234567890abcdef';panel_id='9503811';
+    p127147_revision='147';p9_panel_stats='mode=0 panel_sleep=0 panel_asleep=0 display_requested=1 panel_ready=1 DCS_only=1 DECON_DSIM_gated=unproven';p1273_boot_identity='version=1 nonce=1234567890abcdef';panel_id='9503811';
     p1271462_rx_stats='version=1 id=910443 source=1 attempts=1 id_reason=0 boot_vendor_skipped=1';
     p127147_stats='version=1 attempted=0 armed=0 dcs28=0 dcs29=0 phase=0 clean=0 fenced=0 review_pending=0 hardware_modes=0';
     p1271462_guard_stats='version=1 phase=0 gate=0 epoch=0 parks=0 adopts=0 releases=0 samples=0 violations=0 reason=0 seen=1';
@@ -91,6 +91,10 @@ $before=@{
     p12711_pilot_owner='0'
 }
 Assert-Preflight $before
+Assert-ScreenOn $before.p9_panel_stats
+Fail-Expected {Assert-ScreenOn ($before.p9_panel_stats -replace 'display_requested=1','display_requested=0')}
+Fail-Expected {Assert-ScreenOn ($before.p9_panel_stats -replace 'panel_asleep=0','panel_asleep=1')}
+Fail-Expected {Assert-ScreenOn 'panel_ready=1 panel_asleep=0'}
 foreach($case in @(@('p127147_revision','1469'),@('p127147_stats',($before.p127147_stats -replace 'attempted=0','attempted=1')),@('p1271467_recovery_stats',($before.p1271467_recovery_stats -replace 'armed=0','armed=1')),@('p1271462_rx_stats',($before.p1271462_rx_stats -replace 'id=910443','id=910444')),@('p12714_thermal_stats','stop=1 stop_reason=2'),@('p12711_pilot_owner','2'))){
     $b=$before.Clone();$b[$case[0]]=$case[1];Fail-Expected {Assert-Preflight $b}
 }
@@ -138,4 +142,19 @@ $lines[6]=$lines[6].Replace('external 1','external 0')
 $power=Get-PowerReport ($lines -join "`n") 2
 Assert-Value $power.qualified $false 'changed charger refused'
 'PASS power report trimming, signed battery watts, incomplete and mixed-source refusal'
+# Wait for the actual post29 outcome, not a fixed sleep on the lock screen.
+$script:postReads=0;$script:postPumps=0
+function Read-Field([string]$Name,[int]$Attempts,[int]$TimeoutMs){
+    Assert-Value $Name 'p127147_stats' 'post poll key'
+    $script:postReads++
+    if($script:postReads -eq 1){return 'post_result=0'}
+    return 'post_result=1'
+}
+function Pump([int]$Milliseconds){$script:postPumps++}
+Wait-Post29
+Assert-Value $script:postReads 2 'post poll reads'
+Assert-Value $script:postPumps 1 'post poll wait'
+Wait-Post29
+Assert-Value $script:postPumps 1 'completed post no wait'
+'PASS live awake admission and immediate post29 readiness'
 'Rev14.7 serial host mocks PASS (no physical device)'

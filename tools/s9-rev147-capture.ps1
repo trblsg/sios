@@ -9,7 +9,7 @@ param(
     [string]$OutDir=(Join-Path $PWD ('rev147-'+(Get-Date -Format yyyyMMdd-HHmmss)))
 )
 $ErrorActionPreference='Stop'
-$script:ReadKeys=@('p127147_revision','p1273_boot_identity','panel_id','p1271462_rx_stats','p1271462_guard_stats','p1271467_recovery_stats','p127147_mode','p127147_stats','p127147_board_stats','p1277_panel_stats','p1278_panel_stats','p127144_panel_stats','p12711_pilot_owner','p12714_thermal_stats','p1277_auto_stats','p12714_gpu_stats','p12713_idle_stats','p127545_disp_stats','p127142_charger_stats')
+$script:ReadKeys=@('p127147_revision','p9_panel_stats','p1273_boot_identity','panel_id','p1271462_rx_stats','p1271462_guard_stats','p1271467_recovery_stats','p127147_mode','p127147_stats','p127147_board_stats','p1277_panel_stats','p1278_panel_stats','p127144_panel_stats','p12711_pilot_owner','p12714_thermal_stats','p1277_auto_stats','p12714_gpu_stats','p12713_idle_stats','p127545_disp_stats','p127142_charger_stats')
 function Assert-Value($Actual,$Expected,[string]$Label){
     if([string]$Actual -cne [string]$Expected){throw "$Label expected $Expected, got $Actual"}
 }
@@ -137,8 +137,13 @@ function Assert-Boot([string]$Before,[string]$After){
     if(!$Before -or $Before -notmatch '(?:^|\s)nonce=[0-9a-f]+(?:\s|$)'){throw 'Invalid boot identity'}
     Assert-Value $After $Before 'boot identity'
 }
+function Assert-ScreenOn([string]$Stats){
+    $s=Parse-Fields $Stats
+    Assert-Fields $s @{display_requested=1;panel_asleep=0;panel_ready=1} 'awake screen'
+}
 function Assert-Preflight($Rows){
     Assert-Value $Rows.p127147_revision 147 'revision'
+    Assert-ScreenOn $Rows.p9_panel_stats
     Assert-Boot $Rows.p1273_boot_identity $Rows.p1273_boot_identity
     $id=[uint32]0
     if(![uint32]::TryParse($Rows.panel_id,[ref]$id) -or $id -notin @(0x910443,0x910453,0x910444)){throw 'Unsupported panel ID'}
@@ -199,6 +204,18 @@ function Ask-Key([string]$Message,[string[]]$Allowed,[int]$TimeoutSeconds=120){
     }while($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
     throw 'Operator response timeout; no review write'
 }
+# Stop waiting as soon as a terminal post29 result exists. Avoid a fixed
+# delay consuming the short iOS lock-screen wake interval.
+function Wait-Post29 {
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    do{
+        $s=Parse-Fields (Read-Field 'p127147_stats' 1 1500)
+        $result=Get-FieldNumber $s 'post_result'
+        if($result -ne 0){return}
+        Pump 100
+    }while($clock.Elapsed.TotalSeconds -lt 4)
+    Note 'Post29 still pending: capture final evidence; no speculative review.'
+}
 function Wait-Flag([string]$Name,[int]$Seconds){
     $clock=[Diagnostics.Stopwatch]::StartNew()
     do{
@@ -244,7 +261,7 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot){
     $script:sp=$null;$script:log=$null;$script:events=$null
     $script:stopSeen=$false;$script:tail='';$script:monitor=$false
     $script:selector=$Selector;$script:guard=[int]($Selector -eq 2);$script:offSeen=$false;$script:wakeSeen=$false
-    $status='incomplete';$detail='';$boot='';$visual='unreviewed';$hostPass=$false
+    $status='incomplete';$detail='';$boot='';$visual='unreviewed';$hostPass=$false;$kernelReview='not_attempted'
     $seconds=if($Power){$PowerSeconds}else{5}
     try{
         $script:log=[IO.StreamWriter]::new((Join-Path $dir 'serial.log'),$false,[Text.UTF8Encoding]::new($false))
@@ -256,7 +273,7 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot){
         $script:sp.Open()
         Note "REV14.7 $name; keep screen ON, Home Screen, fixed brightness. Do not use PuTTY simultaneously."
         Pump 500
-        $preNames=@('p127147_revision','p1273_boot_identity','panel_id','p1271462_rx_stats','p1271462_guard_stats','p1271467_recovery_stats','p127147_stats','p1277_panel_stats','p1278_panel_stats','p127144_panel_stats','p12711_pilot_owner','p12714_thermal_stats','p1277_auto_stats')
+        $preNames=@('p127147_revision','p9_panel_stats','p1273_boot_identity','panel_id','p1271462_rx_stats','p1271462_guard_stats','p1271467_recovery_stats','p127147_stats','p1277_panel_stats','p1278_panel_stats','p127144_panel_stats','p12711_pilot_owner','p12714_thermal_stats','p1277_auto_stats')
         $before=Snapshot $preNames (Join-Path $dir 'snapshot-before.txt')
         Assert-Preflight $before
         $boot=$before.p1273_boot_identity
@@ -272,6 +289,7 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot){
         if($ready -eq 'Q'){throw 'Operator cancelled before arm'}
         Assert-Boot $boot (Read-Field 'p1273_boot_identity')
         Assert-Fields (Parse-Fields (Read-Field 'p12714_thermal_stats')) @{stop=0;stop_reason=0} 'thermal'
+        Assert-ScreenOn (Read-Field 'p9_panel_stats')
         $script:tail='';$script:monitor=$true
         $armClock=[Diagnostics.Stopwatch]::StartNew()
         Set-Once 'p1271467_arm' 1
@@ -292,23 +310,38 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot){
                 Write-Host "  OFF: $remaining s remaining";$last=$remaining
             }
         }
-        Note 'WAKE NOW: press phone Power ONCE to turn screen ON. Do not press again.'
+        Note 'WAKE NOW: press phone Power ONCE. As soon as screen lights up, inspect it, unlock to Home Screen and keep it awake. Do not press Power again.'
         Wait-Flag 'wakeSeen' 25
-        Pump 2800
+        Note 'Keep screen ON (unlock if needed). Collecting post29 evidence now.'
+        Wait-Post29
         $afterNames=@('p127147_stats','p1271462_guard_stats','p1277_panel_stats','p1278_panel_stats','p127144_panel_stats','p1271467_recovery_stats','p12711_pilot_owner','p12714_thermal_stats','p1273_boot_identity')
         $after=Snapshot $afterNames (Join-Path $dir 'snapshot-after.txt')
         $hostError=''
         try{Assert-Completed $before $after $Selector $seconds;$hostPass=$true}catch{$hostError=$_.Exception.Message;Note "HOST FAIL: $hostError"}
         if($hostPass){Note 'HOST PASS: command and frame evidence only, not visual result.'}
-        $key=Ask-Key 'Inspect physical screen: Y=clean, N=black bands/flicker/blank, U=unsure. Answer on PC.' @('Y','N','U')
+        $key=Ask-Key 'Keep phone unlocked and ON. Y=clean, N=black bands/flicker/blank, U=unsure. Answer promptly on PC.' @('Y','N','U')
         $visual=switch($key){'Y'{'clean'} 'N'{'fail'} 'U'{'unsure'}}
         if($hostPass -and $key -ne 'U'){
             Assert-Boot $boot (Read-Field 'p1273_boot_identity')
-            Set-Once 'p1278_panel_review' $(if($key -eq 'Y'){1}else{2})
+            # A second iOS auto-blank made review EPERM in the first device test.
+            # Never try to force admission or repeat an OFF/ON cycle.
+            $display=Snapshot @('p9_panel_stats') (Join-Path $dir 'snapshot-review-precheck.txt')
+            try{Assert-ScreenOn $display.p9_panel_stats}catch{
+                $kernelReview='screen_not_awake'
+                throw 'Host and optical evidence retained; iOS display is no longer ON. Review not sent. Reboot before next trial.'
+            }
+            $kernelReview='sent_unconfirmed'
+            try{Set-Once 'p1278_panel_review' $(if($key -eq 'Y'){1}else{2})}catch{
+                $kernelReview='refused_or_uncertain'
+                $failure=$_.Exception.Message
+                try{[void](Snapshot @('p9_panel_stats','p127147_stats','p127144_panel_stats','p12711_pilot_owner') (Join-Path $dir 'snapshot-review-refused.txt') -Optional)}catch{Note "Review diagnostic unavailable: $($_.Exception.Message)"}
+                throw $failure
+            }
             $review=Snapshot @('p127147_stats','p127144_panel_stats','p12711_pilot_owner') (Join-Path $dir 'snapshot-reviewed.txt')
             $v=Parse-Fields $review.p127147_stats
             Assert-Fields $v @{review_pending=0;visual_pass=[int]($key -eq 'Y');visual_fail=[int]($key -eq 'N')} 'review'
             Assert-Value $review.p12711_pilot_owner 0 'released owner'
+            $kernelReview='confirmed'
         }else{Note 'No review command: host evidence failed or optical result uncertain.'}
         if($hostPass -and $key -eq 'Y'){
             $status='pass';$detail='Host and operator visual PASS'
@@ -328,7 +361,7 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot){
         }
         if($script:log){$script:log.Dispose()}
         if($script:events){$script:events.Dispose();$script:events=$null}
-        $summary=[ordered]@{mode=$name;selector=$Selector;boot=$boot;requestedOffSeconds=$seconds;powerTrial=[bool]$Power;status=$status;hostPass=$hostPass;visual=$visual;detail=$detail;thermalStop=$script:stopSeen;offSeen=$script:offSeen;wakeSeen=$script:wakeSeen}
+        $summary=[ordered]@{mode=$name;selector=$Selector;boot=$boot;requestedOffSeconds=$seconds;powerTrial=[bool]$Power;status=$status;hostPass=$hostPass;visual=$visual;kernelReview=$kernelReview;detail=$detail;thermalStop=$script:stopSeen;offSeen=$script:offSeen;wakeSeen=$script:wakeSeen}
         if($Power -and (Test-Path -LiteralPath (Join-Path $dir 'serial.log'))){
             try{
                 $energy=Get-PowerReport (Get-Content -LiteralPath (Join-Path $dir 'serial.log') -Raw) $Selector
