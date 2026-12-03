@@ -198,6 +198,13 @@ Fail-Expected {Test-PowerPrecondition wake $off $parked $false $false}
 Assert-Value (Get-ButtonReply ("usb: button: pressed and let go"+[char]10)) 'ack' 'button release'
 Assert-Value (Get-ButtonReply ("usb: button: no thread for it"+[char]10)) 'error' 'button refusal'
 Assert-Value (Get-ButtonReply 'usb: button: pressed and let go') '' 'partial ACK'
+# Real Rev15 capture L12081: userland text precedes the USB marker.
+$interleaved="2026-12-03 19:01:58.512806+0000 backboardd[18:2870] [UISensor]   send mode pockeusb: button: pressed and let go`r`nt/3 to proximity service 100A250900004"
+Assert-Value (Get-ButtonReply $interleaved) 'ack' 'interleaved release ACK'
+Assert-Value (Get-ButtonReply ('noiseusb: button: no thread for it'+[char]10)) 'error' 'interleaved refusal'
+Assert-Value (Get-ButtonReply ('noiseusb: button: pressed and let go'+[char]10+'noiseusb: button: no thread for it'+[char]10)) 'error' 'refusal precedence'
+Assert-Value (Get-ButtonReply 'noiseusb: button: pressed and let go') '' 'interleaved partial ACK'
+Assert-Value (Get-ButtonReply ('noiseusb: button: pressed and let go unexpectedly'+[char]10)) '' 'exact suffix required'
 $script:powerSent=@{};$script:offSeen=$false;$script:wakeSeen=$false;$script:stopSeen=$false;$script:powerWrites=0;$script:buttonReply=''
 function Read-Field([string]$Name,[int]$Attempts,[int]$TimeoutMs){
     if($Name -eq 'p9_panel_stats'){return 'display_requested=1 panel_asleep=0 panel_ready=1'}
@@ -210,7 +217,7 @@ $script:sp|Add-Member ScriptMethod Write {
     param([string]$cmd)
     if($cmd -cne ("button lock"+[char]10)){throw 'wrong console button'}
     $script:powerWrites++
-    $script:buttonReply="usb: button: pressed and let go"+[char]10
+    $script:buttonReply="backboardd [UISensor] send mode pockeusb: button: pressed and let go"+[char]10
 }
 Send-PowerOnce off
 Assert-Value $script:powerWrites 1 'one power event'
@@ -219,5 +226,5 @@ Assert-Value $script:powerWrites 1 'no repeat after release'
 $script:powerSent=@{};$script:offSeen=$true
 Fail-Expected {Send-PowerOnce off}
 Assert-Value $script:powerWrites 1 'no toggle after earlier OFF'
-'PASS automatic button guard, ACK, and no duplicate command'
+'PASS automatic button guard, interleaved ACK regression, and no duplicate command'
 'Rev15 serial host mocks PASS (no physical device)'

@@ -242,8 +242,12 @@ function Test-PowerPrecondition([string]$Phase,$Screen,$Panel,[bool]$OffSeen,[bo
     }else{throw 'Unknown power phase'}
 }
 function Get-ButtonReply([string]$Text){
-    if($Text -match '(?:^|[\r\n])usb: button: pressed and let go[\r\n]'){return 'ack'}
-    if($Text -match '(?:^|[\r\n])usb: button: (?:a touch or a press is under way|no thread for it)[\r\n]'){return 'error'}
+    # USB console and userland logs share one serial stream. A complete
+    # reply can begin mid-line (observed backboardd "pockeusb: button:").
+    # Require the exact reply and terminating newline, not line-start.
+    # Refusal wins if both markers are present; phase checks remain mandatory.
+    if($Text -cmatch 'usb: button: (?:a touch or a press is under way|no thread for it)[\r\n]'){return 'error'}
+    if($Text -cmatch 'usb: button: pressed and let go[\r\n]'){return 'ack'}
     return ''
 }
 function Send-PowerOnce([string]$Phase){
