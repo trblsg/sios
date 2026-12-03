@@ -178,6 +178,82 @@ $b=$second.Clone();$b.p127148_auto_stats='owner=1 enabled=0 lease=1 timeout=1 fa
 foreach($bad in @('p127148_fvp_plan','p127148_pd_stats','p127148_mif','p127148_int','p127148_pd_off')){if(Test-WriteAllowed $bad 1){throw "unsafe write $bad"}}
 if(!(Test-WriteAllowed 'p127148_rearm' 1) -or !(Test-WriteAllowed 'p127148_auto' 1)){throw 'missing explicit controls'}
 'PASS cumulative same-boot review, stale cycle and failed rollback rejection'
+# Exercise new auto-resume from a source-faithful cumulative witness.
+# p1278.reviewed is the guarded-mode bitmask 4, NOT the number of cycles.
+# post_gen is retained after review; only post_active must be zero.
+function New-ResumeFixture([int]$n,[int]$stage){
+    $b=$before.Clone()
+    $b.p127148_panel_stats="version=1 rearms=$([Math]::Max(0,$n-1)) cycles=$n reviewed=$n attempted=$([int]($n -gt 0)) armed=0 fenced=0 pending=0"
+    $b.p127148_auto_stats="version=1 owner=0 starts=$n restores=$n timeout=0 enabled=0 lease=0 stage=$stage fault=0"
+    $b.p1271462_rx_stats+=' rx_fenced=0 rx_reason=0'
+    $b.p1271467_recovery_stats="version=1 armed=0 consumed=$n expired=0 rejected=0 resync_fail=0 direct=1 attempted=$([int]($n -gt 0)) reason=0 disabled=0"
+    $b.p127147_stats="version=1 selector=$(if($n){2}else{0}) mode=$(if($n){3}else{0}) guard=$([int]($n -gt 0)) attempted=$([int]($n -gt 0)) armed=0 dcs28=$n dcs29=$n sleep_in_attempts=0 sleep_out_attempts=0 decoder_attempts=0 replay_attempts=0 sleep_verified=0 phase=0 brightness_updates=0 brightness_blocked=0 clean=$n post_result=$([int]($n -gt 0)) visual_pass=$n visual_fail=0 review_pending=0 fenced=0 hardware_modes=0"
+    $b.p1271462_guard_stats="version=1 phase=0 gate=0 epoch=$n parks=$n adopts=$n releases=$n samples=78 violations=0 reason=0 start_frame=1866 end_frame=1866 start_shadow=0 end_shadow=0 start_trig=1011 end_trig=1011 seen=1 awake_abort_faults=0"
+    $b.p1277_panel_stats="permission=1 request=0 persistent=0 asleep=0 pending=0 failed=0 fault=0 wake_uncertain=0 sleep_verified=0 sleep=0 fallback=0 latch29=$n"
+    $b.p1278_panel_stats="permission=1 off_mode=$(if($n){3}else{0}) off_verified=0 off_count=$n clean=$n reviewed=$(if($n){4}else{0}) reason=0 refusal=0 replays=0 failed=0 pending=0"
+    $b.p127144_panel_stats="host_clean=$n visual_pass=$n visual_fail=0 pending=0 fenced=0 post_gen=$(if($n){3*$n}else{0}) post_active=0 post_result=$([int]($n -gt 0))"
+    $b.p1277_auto_stats="permission=0 enabled=0 state=0 stage=$stage abox_driver_ok=$([int]($stage -ge 5)) own_lease=0 live_mode=0 fault=0 ufs_safe=1"
+    return $b
+}
+Assert-Value (Get-ResumePrior (New-ResumeFixture 0 0)) 0 'fresh boot'
+$resume=New-ResumeFixture 1 4
+Assert-Value (Get-ResumePrior $resume) 1 'reviewed stage4 resume'
+Assert-Value (Get-ResumePrior (New-ResumeFixture 3 5)) 3 'review bitmask remains 4'
+Assert-Value (Get-ResumePrior (New-ResumeFixture 63 5)) 63 'last allowed rearm'
+Fail-Expected {Get-ResumePrior (New-ResumeFixture 64 5)}
+Fail-Expected {Get-ResumePrior $resume -FreshOnly}
+foreach($case in @(
+    @('p127148_panel_stats','reviewed=1','reviewed=0'),
+    @('p127148_panel_stats','rearms=0','rearms=1'),
+    @('p127148_auto_stats','restores=1','restores=0'),
+    @('p127148_auto_stats','stage=4','stage=5'),
+    @('p127147_stats','visual_pass=1','visual_pass=0'),
+    @('p127147_stats','review_pending=0','review_pending=1'),
+    @('p127147_stats','dcs29=1','dcs29=0'),
+    @('p1271462_guard_stats','end_frame=1866','end_frame=1867'),
+    @('p1271462_guard_stats','adopts=1','adopts=0'),
+    @('p1271462_guard_stats','awake_abort_faults=0','awake_abort_faults=1'),
+    @('p1271462_rx_stats','rx_fenced=0','rx_fenced=1'),
+    @('p1271467_recovery_stats','consumed=1','consumed=0'),
+    @('p1278_panel_stats','reviewed=4','reviewed=1'),
+    @('p127144_panel_stats','post_active=0','post_active=3'),
+    @('p1277_auto_stats','own_lease=0','own_lease=3')
+)){
+    $b=$resume.Clone();$b[$case[0]]=$b[$case[0]].Replace($case[1],$case[2])
+    Fail-Expected {Get-ResumePrior $b}
+}
+# Use the actual 120316 snapshot bundle when present. The reviewed mode mask
+# is reconstructed from the recorded successful review and exact source semantics.
+$actualDir=Join-Path (Split-Path $PSScriptRoot -Parent) 'logs/rev15-20261203-120316/cycle-01-Rev15-75s'
+if(Test-Path -LiteralPath $actualDir){
+    $actual=@{}
+    foreach($file in @('snapshot-before.txt','snapshot-after.txt','snapshot-reviewed.txt','platform-after.txt')){
+        foreach($line in Get-Content -LiteralPath (Join-Path $actualDir $file)){
+            if($line -match '^([a-zA-Z0-9_]+) = (.*)$'){$actual[$Matches[1]]=$Matches[2]}
+        }
+    }
+    $actual.p1278_panel_stats=$actual.p1278_panel_stats.Replace('reviewed=0','reviewed=4')
+    Assert-Value (Get-ResumePrior $actual) 1 '120316 reconstructed live resume witness'
+    Assert-Value (Get-FieldNumber (Parse-Fields $actual.p127148_auto_stats) 'stage') 4 '120316 stage preserved'
+}
+'PASS fresh/reviewed auto-resume, retained post generation, mode bitmask, interrupted rearm and 64-cycle limit'
+$t0=@{p150_transport_stats='channel=0 uncertain=0 write_allowed=0 answers=79';p127149_transport_stats='uncertain=0 timeouts=0'}
+$t1=$t0.Clone();$t1.p150_transport_stats='channel=0 uncertain=0 write_allowed=0 answers=122'
+Assert-Value (Get-TransportObservation $t0 $t1 @{}) 'CLEAN_OBSERVED' 'clean response'
+Assert-Value (Get-TransportObservation $t0 $t0 @{}) 'NOT_EXERCISED' 'no responses'
+Assert-Value (Get-TransportObservation $t0 @{} @{}) 'UNKNOWN' 'missing response'
+$bad=$t1.Clone();$bad.p127149_transport_stats='uncertain=1 timeouts=1'
+Assert-Value (Get-TransportObservation $t0 $bad @{}) 'UNCERTAIN' 'timeout'
+$r1=[pscustomobject]@{status='pass';kernelReview='confirmed';module=@{stageQualified=$true;floor598_ms=70000;presenterExercised=$true;ufsFastStatus='NOT_EXERCISED';transportStatus='CLEAN_OBSERVED';dvfs_answers=43}}
+$r2=[pscustomobject]@{status='pass';kernelReview='confirmed';module=@{stageQualified=$true;floor598_ms=90000;presenterExercised=$true;ufsFastStatus='EXERCISED';transportStatus='CLEAN_OBSERVED';dvfs_answers=42}}
+Assert-Value (Get-SuiteEvidence @($r1) 'Rev15').requestedEvidenceComplete $false 'single clean cycle insufficient'
+Assert-Value (Get-SuiteEvidence @($r1,$r2) 'Rev15').requestedEvidenceComplete $true 'two clean cycles and event'
+$r2.module.ufsFastStatus='NOT_EXERCISED'
+Assert-Value (Get-SuiteEvidence @($r1,$r2) 'Rev15').requestedEvidenceComplete $false 'no false fast pass'
+Assert-Value (Get-SuiteEvidence @($r1,$r2) 'Rev15Control').requestedEvidenceComplete $true 'control'
+$r2.module.transportStatus='UNCERTAIN'
+Assert-Value (Get-SuiteEvidence @($r1,$r2) 'Rev15Control').requestedEvidenceComplete $false 'uncertain transport'
+'PASS independent panel, qualification, UFS event and multi-cycle transport evidence'
 Assert-Value (Get-DeltaField @{x='v=100'} @{x='v=150'} 'x' 'v') 50 'delta'
 Fail-Expected {Get-DeltaField @{x='v=100'} @{x='v=50'} 'x' 'v'}
 if($null -ne (Get-DeltaField @{} @{x='v=150'} 'x' 'v')){throw 'missing evidence treated as zero'}

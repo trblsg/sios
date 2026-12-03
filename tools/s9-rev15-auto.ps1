@@ -1,15 +1,16 @@
 #requires -Version 5.1
-# Rev15 automated guarded suite: USB button lock with exact phase witnesses.
+# Rev15.1 host suite, compatible with kernel p150_revision=150. Resume only reviewed guarded cycles.
 [CmdletBinding()]
 param(
     [ValidatePattern('^COM[0-9]+$')][string]$Port,
-    [ValidateRange(1,4)][int]$MaxCycles=1,
-    [ValidateRange(30,120)][int]$OffSeconds=75,
+    [ValidateRange(1,4)][int]$MaxCycles=3,
+    [ValidateRange(30,120)][int]$OffSeconds=110,
     [ValidateSet('Rev15','Rev15Control','Rev15Composite')][string]$Profile='Rev15',
     [switch]$ManualPower,
+    [switch]$FreshBootOnly,
     [switch]$UsbMeter,
     [switch]$SampleDuringOff,
-    [string]$OutDir=(Join-Path $PWD ('rev15-'+(Get-Date -Format yyyyMMdd-HHmmss)))
+    [string]$OutDir=(Join-Path $PWD ('rev151-'+(Get-Date -Format yyyyMMdd-HHmmss)))
 )
 $ErrorActionPreference='Stop'
 $script:ReadKeys=@('p127147_revision','p9_panel_stats','p1273_boot_identity','panel_id','p1271462_rx_stats','p1271462_guard_stats','p1271467_recovery_stats','p127147_mode','p127147_stats','p127147_board_stats','p1277_panel_stats','p1278_panel_stats','p127144_panel_stats','p12711_pilot_owner','p12714_thermal_stats','p1277_auto_stats','p12714_gpu_stats','p12713_idle_stats','p127545_disp_stats','p127142_charger_stats','p127148_revision','p127148_panel_stats','p127148_auto_stats','p127148_fvp_plan','p127148_pd_stats','p127148_gpu_stats','g3d_lab_stats','p127148_wifi_stats','p127148_touch_stats','p127148_abox_stats','p127148_gov_choices','p127545_cmu','p127545_int_bounds','p127545_ect_mif','p127545_ect_int','p127143_bus_plan','p127148_wifi_pm','p127148_wifi_backoff','p127148_touch_sense','p127148_abox_clocks','p127148_gov_window','p9_touch_off_ms','p127149_revision','p127149_present_wait','p127149_present_stats','p127149_retry','p127149_idle_stats','p127149_bus_plan','p127149_transport_stats','p127149_wifi_stats','p127149_poll_stats','p127149_owner_names','p127142_burst','p12712_idle_stats','p12710_auto_stats','p12713_ufs_stats','p150_revision','p150_ufs_retry','p150_idle_stats','p150_ufs_stats','p150_transport_stats')
@@ -175,6 +176,79 @@ function Assert-Preflight($Rows,[int]$Prior=0){
     Assert-Fields (Parse-Fields $Rows.p1277_auto_stats) @{enabled=0;own_lease=0;live_mode=0;fault=0;ufs_safe=1} 'auto idle'
     Assert-Value $Rows.p12711_pilot_owner 0 'pilot owner'
 }
+# Infer the next cycle only from coherent live kernel witnesses, never from
+# a local results.json or a guessed count. The kernel rearm remains authoritative.
+function Get-ResumePrior($Rows,[switch]$FreshOnly){
+    $p=Parse-Fields $Rows.p127148_panel_stats
+    $n=Get-FieldNumber $p 'cycles'
+    if($n -gt 63){throw 'Guarded cycle limit reached (64 per boot); no rearm'}
+    if($FreshOnly -and $n -ne 0){throw 'FreshBootOnly: existing reviewed cycles; no rearm'}
+    Assert-Preflight $Rows ([int]$n)
+    $s=Parse-Fields $Rows.p127147_stats
+    $g=Parse-Fields $Rows.p1271462_guard_stats
+    $w=Parse-Fields $Rows.p1278_panel_stats
+    $a=Parse-Fields $Rows.p127148_auto_stats
+    $a2=Parse-Fields $Rows.p1277_auto_stats
+    $review=Parse-Fields $Rows.p127144_panel_stats
+    $panel=Parse-Fields $Rows.p1277_panel_stats
+    Assert-Fields $g @{epoch=$n;parks=$n;adopts=$n;releases=$n;awake_abort_faults=0} 'cumulative guard'
+    Assert-Fields $review @{host_clean=$n;visual_pass=$n;visual_fail=0;post_active=0} 'cumulative review'
+    # p1278_panel_stats.reviewed is a mode bitmask, not a count.
+    # p127148_panel_stats.reviewed is the actual cumulative review count.
+    Assert-Fields $w @{reviewed=$(if($n){4}else{0});reason=0;refusal=0;replays=0} 'cumulative panel witness'
+    Assert-Fields $panel @{latch29=$n;fallback=0;sleep=0} 'cumulative latch'
+    Assert-Fields $s @{sleep_in_attempts=0;sleep_out_attempts=0;decoder_attempts=0;replay_attempts=0;sleep_verified=0;brightness_updates=0;brightness_blocked=0} 'cumulative DCS'
+    Assert-Fields (Parse-Fields $Rows.p1271462_rx_stats) @{rx_fenced=0;rx_reason=0} 'RX fence'
+    Assert-Fields (Parse-Fields $Rows.p1271467_recovery_stats) @{reason=0;resync_fail=0;expired=0;rejected=0;consumed=$n} 'cumulative direct arm'
+    $starts=Get-FieldNumber $a 'starts';$restores=Get-FieldNumber $a 'restores'
+    if($starts -ne $restores -or $starts -gt $n){throw 'Auto Idle cumulative ownership not restored'}
+    $stage=Get-FieldNumber $a 'stage'
+    if($stage -gt 5){throw 'Invalid qualification stage'}
+    Assert-Fields $a2 @{stage=$stage;permission=0} 'qualification identity'
+    if((Get-FieldNumber $a2 'abox_driver_ok') -gt 1){throw 'Invalid ABOX witness'}
+    if($n){
+        Assert-Fields $s @{selector=2;mode=3;guard=1;post_result=1} 'reviewed guarded mode'
+        Assert-Fields $w @{off_mode=3;off_verified=0} 'reviewed guarded witness'
+        Assert-Fields $review @{post_result=1} 'reviewed post29'
+        Assert-Fields $g @{end_frame=$g.start_frame;start_shadow=0;end_shadow=0;end_trig=$g.start_trig} 'reviewed retained frame'
+        if((Get-FieldNumber $g 'samples') -lt 3 -or ([Convert]::ToUInt32($g.start_trig,16) -band 16) -eq 0){throw 'Missing guarded park proof'}
+    }
+    return [int]$n
+}
+function Get-TransportObservation($Before,$After,$Off){
+    if(!$Before.ContainsKey('p150_transport_stats') -or !$After.ContainsKey('p150_transport_stats') -or
+       !$Before.ContainsKey('p127149_transport_stats') -or !$After.ContainsKey('p127149_transport_stats')){return 'UNKNOWN'}
+    foreach($set in @($Before,$After,$Off)){
+        if($set.ContainsKey('p150_transport_stats')){
+            $t=Parse-Fields $set.p150_transport_stats
+            if((Get-FieldNumber $t 'uncertain') -ne 0){return 'UNCERTAIN'}
+            Assert-Fields $t @{channel=0;write_allowed=0} 'transport authority'
+        }
+        if($set.ContainsKey('p127149_transport_stats')){
+            $t=Parse-Fields $set.p127149_transport_stats
+            if((Get-FieldNumber $t 'uncertain') -ne 0 -or (Get-FieldNumber $t 'timeouts') -ne 0){return 'UNCERTAIN'}
+        }
+    }
+    if((Get-DeltaField $Before $After 'p150_transport_stats' 'answers') -gt 0){return 'CLEAN_OBSERVED'}
+    return 'NOT_EXERCISED'
+}
+function Get-SuiteEvidence($Results,[string]$Profile){
+    $passed=@($Results | Where-Object {$_.status -eq 'pass' -and $_.kernelReview -eq 'confirmed'})
+    $stage=@($passed | Where-Object {$_.module.stageQualified}).Count -gt 0
+    $active=@($passed | Where-Object {$_.module.stageQualified -and $_.module.floor598_ms -gt 0 -and $_.module.presenterExercised}).Count -gt 0
+    $fast=@($passed | Where-Object {$_.module.ufsFastStatus -eq 'EXERCISED'}).Count -gt 0
+    $clean=@($passed | Where-Object {$_.module.transportStatus -eq 'CLEAN_OBSERVED'}).Count
+    $uncertain=@($passed | Where-Object {$_.module.transportStatus -eq 'UNCERTAIN'}).Count -gt 0
+    $unknown=@($passed | Where-Object {$_.module.transportStatus -eq 'UNKNOWN'}).Count -gt 0
+    $all=$Results.Count -gt 0 -and $passed.Count -eq $Results.Count
+    $answers=0
+    foreach($r in $passed){if($null -ne $r.module.dvfs_answers){$answers+=$r.module.dvfs_answers}}
+    # At least two newly observed clean cycles; not a claim of resolved root cause.
+    $transport=if($uncertain){'UNCERTAIN'}elseif($unknown){'UNKNOWN'}elseif($clean -ge 2){'CLEAN_OBSERVED'}elseif($clean -eq 1){'LIMITED_CLEAN_OBSERVATION'}else{'NOT_EXERCISED'}
+    $ufs=if($Profile -eq 'Rev15Control'){'SKIPPED'}elseif($fast){'EXERCISED'}else{'NOT_EXERCISED'}
+    $done=$all -and $stage -and $active -and ($fast -or $Profile -eq 'Rev15Control') -and $transport -eq 'CLEAN_OBSERVED'
+    return [ordered]@{panelPass=$all;observedReviewedCycles=$passed.Count;stageQualified=$stage;activeFloorObserved=$active;ufsFastStatus=$ufs;transportStatus=$transport;transportCleanCycles=$clean;dvfsAnswersObserved=$answers;requestedEvidenceComplete=$done;rootCauseProven=$false}
+}
 function Assert-Completed($Before,$After,[int]$Selector,[int]$Seconds,[int]$Prior=0){
     $count=$Prior+1
     Assert-Boot $Before.p1273_boot_identity $After.p1273_boot_identity
@@ -325,8 +399,9 @@ function Configure-Profile([string]$Profile,[string]$Dir){
     }
     $values|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $Dir 'profile.json') -Encoding UTF8
 }
-function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Seconds,[string]$Profile){
-    $name=('cycle-{0:D2}-{1}-{2}s' -f ($Prior+1),$Profile,$Seconds)
+function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Seconds,[string]$Profile,[int]$Attempt=1){
+    # Directory ordinal is local; bootCycle below is the cumulative kernel count.
+    $name=('cycle-{0:D2}-{1}-{2}s' -f $Attempt,$Profile,$Seconds)
     $dir=Join-Path $OutDir $name
     New-Item -ItemType Directory -Path $dir | Out-Null
     $script:sp=$null;$script:log=$null;$script:events=$null
@@ -335,7 +410,7 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
     $status='incomplete';$detail='';$boot='';$visual='unreviewed';$hostPass=$false;$kernelReview='not_attempted'
     $Power=$Seconds -ge 90
     $auto=$true
-    $evidence=[ordered]@{}
+    $evidence=[ordered]@{};$admittedPrior=$null
     try{
         $script:log=[IO.StreamWriter]::new((Join-Path $dir 'serial.log'),$false,[Text.UTF8Encoding]::new($false))
         $script:log.AutoFlush=$true
@@ -344,14 +419,18 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
         $script:sp=[IO.Ports.SerialPort]::new($Port,115200,[IO.Ports.Parity]::None,8,[IO.Ports.StopBits]::One)
         $script:sp.Encoding=[Text.Encoding]::UTF8;$script:sp.WriteTimeout=1000
         $script:sp.Open()
-        Note "REV15 $name; keep screen ON, Home Screen, fixed brightness. Do not use PuTTY simultaneously."
+        Note "REV15.1 $name; keep screen ON, Home Screen, fixed brightness. Do not use PuTTY simultaneously."
         Pump 500
         $preNames=@('p150_revision','p127149_revision','p127148_revision','p127148_panel_stats','p127148_auto_stats','p127147_revision','p9_panel_stats','p1273_boot_identity','panel_id','p1271462_rx_stats','p1271462_guard_stats','p1271467_recovery_stats','p127147_stats','p1277_panel_stats','p1278_panel_stats','p127144_panel_stats','p12711_pilot_owner','p12714_thermal_stats','p1277_auto_stats')
         $before=Snapshot $preNames (Join-Path $dir 'snapshot-before.txt')
-        Assert-Preflight $before $Prior
         $boot=$before.p1273_boot_identity
         if($PreviousBoot){Assert-Boot $PreviousBoot $boot}
-        if($Prior -eq 0){Set-Once 'p127147_mode' $Selector}else{Set-Once 'p127148_rearm' 1}
+        $livePrior=Get-ResumePrior $before -FreshOnly:($FreshBootOnly -and $Attempt -eq 1)
+        if($Prior -ge 0){Assert-Value $livePrior $Prior 'expected reviewed cycle count'}
+        $Prior=$livePrior;$admittedPrior=$Prior
+        Note "Verified boot $boot; reviewed cycles=$Prior; stage=$((Parse-Fields $before.p127148_auto_stats).stage)"
+        Assert-Boot $boot (Read-Field 'p1273_boot_identity')
+        if($Prior -eq 0){Set-Once 'p127147_mode' $Selector}
         Configure-Profile $Profile $dir
         Assert-Value (Read-Field 'p127147_mode') $Selector 'selector'
         Set-Once 'p127147_board_probe' 1
@@ -361,6 +440,16 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
         [void](Snapshot @('p127147_stats','p12714_gpu_stats','p12713_idle_stats','p127545_disp_stats','p127142_charger_stats') (Join-Path $dir 'snapshot-before-extra.txt') -Optional)
         $platformKeys=@('p150_idle_stats','p150_ufs_stats','p150_transport_stats','p127149_bus_plan','p127149_transport_stats','p127149_present_stats','p127149_wifi_stats','p127149_poll_stats','p127149_idle_stats','p12712_idle_stats','p12713_idle_stats','p12710_auto_stats','p12713_ufs_stats','p127148_fvp_plan','p127545_ect_mif','p127545_ect_int','p127545_int_bounds','p127143_bus_plan','p127545_cmu','p127148_pd_stats','p127148_gpu_stats','g3d_lab_stats','p127148_wifi_stats','p127148_touch_stats','p127148_abox_stats','p127148_gov_choices')
         $platformBefore=Snapshot $platformKeys (Join-Path $dir 'platform-before.txt') -Optional
+        # Recheck all live admission witnesses immediately before consuming
+        # rearm. Do not leave a consumed rearm if supplemental reads fail.
+        $admission=Snapshot $preNames (Join-Path $dir 'snapshot-admission.txt')
+        Assert-Boot $boot $admission.p1273_boot_identity
+        Assert-Value (Get-ResumePrior $admission) $Prior 'unchanged reviewed cycle count'
+        Assert-Value (Get-FieldNumber (Parse-Fields $admission.p127148_auto_stats) 'stage') (Get-FieldNumber (Parse-Fields $before.p127148_auto_stats) 'stage') 'unchanged idle stage'
+        if($Prior -gt 0){
+            Set-Once 'p127148_rearm' 1
+            Assert-Fields (Parse-Fields (Read-Field 'p127148_panel_stats')) @{cycles=$Prior;reviewed=$Prior;rearms=$Prior;attempted=0;armed=0;fenced=0;pending=0} 'rearm readback'
+        }
         Note 'Automatic arm after preflight; do not touch phone until WAKE/visual prompt.'
         Assert-Boot $boot (Read-Field 'p1273_boot_identity')
         Assert-Fields (Parse-Fields (Read-Field 'p12714_thermal_stats')) @{stop=0;stop_reason=0} 'thermal'
@@ -444,6 +533,16 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
         $platform=Snapshot ($platformKeys+@('p127149_owner_names','p127148_panel_stats','p127148_auto_stats','p1277_auto_stats')) (Join-Path $dir 'platform-after.txt') -Optional
         $evidence['stageBefore']=Get-FieldNumber (Parse-Fields $before.p127148_auto_stats) 'stage'
         $evidence['stageAfter']=Get-FieldNumber (Parse-Fields $after.p127148_auto_stats) 'stage'
+        $evidence['aboxQualifiedBefore']=(Get-FieldNumber (Parse-Fields $before.p1277_auto_stats) 'abox_driver_ok') -eq 1
+        $evidence['aboxQualifiedAfter']=$null
+        if($platform.ContainsKey('p1277_auto_stats')){
+            $sauto=Parse-Fields $platform.p1277_auto_stats
+            Assert-Fields $sauto @{stage=$evidence.stageAfter;enabled=0;own_lease=0;fault=0} 'postwake qualification'
+            $evidence['aboxQualifiedAfter']=(Get-FieldNumber $sauto 'abox_driver_ok') -eq 1
+        }
+        $evidence['transportStatus']=Get-TransportObservation $platformBefore $platform $offSnapshot
+        $evidence['bootPrior']=$Prior
+        $evidence['bootCycle']=$Prior+1
         $metrics=[ordered]@{floor598_ms=@('p12713_idle_stats','floor598_ms');suspend_ms=@('p12713_idle_stats','suspended_ms');quiet_ms=@('p12712_idle_stats','quiet_candidate_ms');active_ms=@('p12712_idle_stats','active_ms');present_waits=@('p127149_present_stats','waits');present_wait_ms=@('p127149_present_stats','wait_ms');retry_count=@('p127149_idle_stats','retry_count');fast_count=@('p150_idle_stats','fast_count');hot_ms=@('p150_idle_stats','hot_ms');stale_ms=@('p150_idle_stats','stale_ms');invalid_ms=@('p150_idle_stats','invalid_ms');ufs_reports=@('p150_ufs_stats','reports');ufs_matches=@('p150_ufs_stats','matches');ufs_drops=@('p150_ufs_stats','drops');dvfs_answers=@('p150_transport_stats','answers');dvfs_timeouts=@('p127149_transport_stats','timeouts');dvfs_late_arrivals=@('p150_transport_stats','arrivals_after_snapshot');dvfs_mismatch=@('p150_transport_stats','mismatch');acpm_retries_ok=@('p150_transport_stats','retry_ok');acpm_retries_fail=@('p150_transport_stats','retry_fail');abox_release_ms=@('p127148_abox_stats','released_ms');wifi_slow_polls=@('p127148_wifi_stats','slow_polls');touch_slow_polls=@('p127148_touch_stats','slow_polls');touch_sense_ms=@('p127148_touch_stats','sense_off_ms')}
         foreach($key in $metrics.Keys){$pair=$metrics[$key];$evidence[$key]=Get-DeltaField $platformBefore $platform $pair[0] $pair[1]}
         if($platformBefore.ContainsKey('p127148_gov_choices') -and $platform.ContainsKey('p127148_gov_choices')){
@@ -455,6 +554,12 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
         $guard1=Parse-Fields $after.p1271462_guard_stats
         $evidence['deferred_delta']=(Get-FieldNumber $guard1 'deferred')-(Get-FieldNumber $guard0 'deferred')
         $evidence['off_ms']=Get-FieldNumber (Parse-Fields $after.p127147_stats) 'off_ms'
+        $evidence['backoff_ms']=Get-DeltaField $platformBefore $platform 'p127149_idle_stats' 'backoff_ms'
+        $evidence['ufs_block_ms']=Get-DeltaField $platformBefore $platform 'p127149_idle_stats' 'ufs_ms'
+        $evidence['cpu_block_ms']=Get-DeltaField $platformBefore $platform 'p127149_idle_stats' 'cpu_ms'
+        $evidence['ufs_recorded']=Get-DeltaField $platformBefore $platform 'p150_ufs_stats' 'recorded'
+        $evidence['dvfs_queue_full']=Get-DeltaField $platformBefore $platform 'p150_transport_stats' 'queue_full'
+        $evidence['dvfs_stale_drained']=Get-DeltaField $platformBefore $platform 'p150_transport_stats' 'stale_drained'
         $evidence['offSerialSamples']=[bool]$SampleDuringOff
         $evidence['offFinalSnapshot']=(!$UsbMeter)
         $evidence['offQualificationFields']=@($offSnapshot.Keys)
@@ -462,7 +567,7 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
         $evidence['stageQualified']=$evidence.stageAfter -ge 5
         $evidence['presenterExercised']=$evidence.present_waits -gt 0
         $evidence['ufsFastStatus']=if($Profile -eq 'Rev15Control'){'SKIPPED'}elseif($null -eq $evidence.fast_count){'UNKNOWN'}elseif($evidence.fast_count -gt 0){'EXERCISED'}else{'NOT_EXERCISED'}
-        $evidence['moduleExercised']=$evidence.floor598_ms -gt 0 -and $evidence.present_waits -gt 0 -and ($Profile -eq 'Rev15Control' -or $evidence.fast_count -gt 0)
+        $evidence['moduleExercised']=$evidence.stageQualified -and $evidence.floor598_ms -gt 0 -and $evidence.present_waits -gt 0 -and ($Profile -eq 'Rev15Control' -or $evidence.fast_count -gt 0)
         $evidence['busCandidateValid']=$null
         $evidence['transportUncertain']=$null
         if($platform.ContainsKey('p127149_bus_plan')){
@@ -476,6 +581,24 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
         }
         $evidence['fvpWriteStatus']='BLOCKED'
         $evidence['dispWriteStatus']='BLOCKED'
+        $evidence['dispBlockReason']='legacy_quiesce_restore_conflicts_with_guarded_park'
+        # Evidence only: these are not an ownership grant or a write permit.
+        $evidence['dispParkQualification']='NOT_OBSERVED'
+        if($offSnapshot.ContainsKey('p127545_disp_stats') -and $offSnapshot.ContainsKey('p127545_cmu') -and $offSnapshot.ContainsKey('p127148_pd_stats')){
+            $ds=Parse-Fields $offSnapshot.p127545_disp_stats
+            $cm=Parse-Fields $offSnapshot.p127545_cmu
+            $pd=Parse-Fields $offSnapshot.p127148_pd_stats
+            $evidence['dispTransportReady']=(Get-FieldNumber $ds 'transport_ok') -eq 1
+            $evidence['dispOptedIn']=(Get-FieldNumber $ds 'enabled') -eq 1
+            $evidence['dispOffKHz']=Get-FieldNumber $cm 'disp_khz'
+            $evidence['dispDomainOffSnapshot']=$pd.DPU
+            $evidence['dispParkQualification']=if($evidence.dispTransportReady -and $evidence.dispOptedIn -and
+                (Get-FieldNumber $cm 'stable') -eq 1 -and $evidence.dispOffKHz -eq 400000 -and $pd.DPU -eq 'f' -and
+                (Get-FieldNumber $ds 'closed') -eq 0 -and (Get-FieldNumber $ds 'active') -eq 0 -and
+                (Get-FieldNumber $ds 'fault') -eq 0 -and (Get-FieldNumber $ds 'pending') -eq 0){'STOCK_PATH_OBSERVED'}else{'NOT_READY'}
+            # The legacy DISP pilot refuses the current Guarded Shallow hold;
+            # never infer park-aware compatibility from a stock-path sample.
+        }
         $evidence['pdWriteStatus']='BLOCKED'
         $evidence['ufsHoldStatus']='BLOCKED'
         $evidence['wifiPMStatus']='SKIPPED'
@@ -500,7 +623,7 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
         }
         if($script:log){$script:log.Dispose()}
         if($script:events){$script:events.Dispose();$script:events=$null}
-        $summary=[ordered]@{mode=$name;profile=$Profile;cycle=($Prior+1);selector=$Selector;boot=$boot;requestedOffSeconds=$seconds;powerTrial=[bool]$Power;status=$status;hostPass=$hostPass;visual=$visual;kernelReview=$kernelReview;detail=$detail;thermalStop=$script:stopSeen;offSeen=$script:offSeen;wakeSeen=$script:wakeSeen;module=$evidence}
+        $summary=[ordered]@{mode=$name;profile=$Profile;cycle=$Attempt;bootPrior=$admittedPrior;bootCycle=$(if($null -ne $admittedPrior){$admittedPrior+1}else{$null});selector=$Selector;boot=$boot;requestedOffSeconds=$seconds;powerTrial=[bool]$Power;status=$status;hostPass=$hostPass;visual=$visual;kernelReview=$kernelReview;detail=$detail;thermalStop=$script:stopSeen;offSeen=$script:offSeen;wakeSeen=$script:wakeSeen;module=$evidence}
         if($Power -and (Test-Path -LiteralPath (Join-Path $dir 'serial.log'))){
             try{
                 $energy=Get-PowerReport (Get-Content -LiteralPath (Join-Path $dir 'serial.log') -Raw) $Selector
@@ -523,27 +646,39 @@ if(!$Port){
 if([Console]::IsInputRedirected){throw 'Run in interactive Windows PowerShell console, not redirected input/ISE'}
 if(Test-Path -LiteralPath $OutDir){if(@(Get-ChildItem -LiteralPath $OutDir -Force).Count){throw "Output directory not empty: $OutDir"}}
 if($UsbMeter -and $OffSeconds -lt 90){throw 'Use -OffSeconds 90 or longer for external power measurements'}
-Write-Host 'Rev15: leave phone unlocked and awake on Home Screen, close PuTTY. Script sends one lock/wake per cycle; inspect only at WAKE. Stop if unexpected screen change.'
+Write-Host 'Rev15.1: leave phone unlocked and awake on Home Screen, close PuTTY. Resume fully reviewed cycles on current boot; one lock/wake and visual review per cycle.'
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
-$results=@();$previous=''
+$results=@();$previous='';$prior=-1
 for($i=0;$i -lt $MaxCycles;$i++){
-    $r=Run-Trial 2 $previous $results.Count $OffSeconds $Profile
+    $r=Run-Trial 2 $previous $prior $OffSeconds $Profile ($i+1)
     if($UsbMeter -and $r.status -eq 'pass'){
         $reading=Read-Host 'Mean external USB input watts during stable OFF (blank if unavailable)'
         $w=0.0
         if($reading -and [double]::TryParse($reading,[Globalization.NumberStyles]::Float,[Globalization.CultureInfo]::InvariantCulture,[ref]$w) -and $w -gt 0 -and $w -le 30){
             $r|Add-Member NoteProperty usbInputW $w
             $r|Add-Member NoteProperty usbMeasurement 'operator_external_meter'
+            $powerPath=Join-Path (Join-Path $OutDir $r.mode) 'power.json'
+            if(Test-Path -LiteralPath $powerPath){
+                $power=Get-Content -LiteralPath $powerPath -Raw|ConvertFrom-Json
+                $power.usbInputW=$w
+                $power|Add-Member NoteProperty usbMeasurement 'operator_external_meter'
+                $power|Add-Member NoteProperty usbScope 'external input only; battery net power is separate'
+                $power|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $powerPath -Encoding UTF8
+            }
         }
     }
     $results+= $r
     ConvertTo-Json -InputObject @($results) -Depth 6 | Set-Content -LiteralPath (Join-Path $OutDir 'results.json') -Encoding UTF8
-    $previous=$r.boot
+    $suite=Get-SuiteEvidence $results $Profile
+    $suite|ConvertTo-Json -Depth 6|Set-Content -LiteralPath (Join-Path $OutDir 'suite.json') -Encoding UTF8
     if($r.status -ne 'pass'){Write-Warning 'Stop; no further arm. Retain logs and recover safely.';break}
-    if($r.module.stageQualified -and $r.module.moduleExercised){Write-Host 'Requested qualification and event witnessed; stop early.';break}
-    if($i+1 -lt $MaxCycles){Write-Host 'Stage/event not witnessed yet; one more bounded cycle on same boot.'}
+    $previous=$r.boot;$prior=[int]$r.bootCycle
+    if($suite.transportStatus -eq 'UNCERTAIN'){Write-Warning 'Transport uncertainty observed; stop suite, retain logs. No new bus writes.';break}
+    if($suite.requestedEvidenceComplete){Write-Host 'Requested evidence witnessed in this suite; stop early.';break}
+    if($prior -ge 64){Write-Warning 'Kernel cycle limit reached; no further arm.';break}
+    if($i+1 -lt $MaxCycles){Write-Host 'More evidence needed; one more bounded cycle on same boot.'}
 }
 Write-Host "REPORT DIRECTORY: $OutDir"
 if(@($results|Where-Object {$_.status -ne 'pass'}).Count){exit 1}
-# Exit 2 means panel passed but requested module/qualification was not exercised.
-if(!(@($results|Where-Object {$_.module.moduleExercised}).Count)){exit 2}
+# Exit 2 means panel passed but the requested evidence remains incomplete.
+if(!$suite.requestedEvidenceComplete){exit 2}
