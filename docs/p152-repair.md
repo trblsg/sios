@@ -1,0 +1,11 @@
+# Rev15.2 paired installer
+
+Kernel ref s9/p15-2-integrated-power; installer fix/s9-p152-installer; exact tools/p152-kernel.sha. Same successful Rev15 boot arguments (including panel=1 p1277=1 p1278=2 p1279=1 and existing p12753=1 p12754=1 p127545_disp=1). Do not add new boot controls or PSCI opt-ins. Verify SOURCE-MANIFEST p152_revision=152 and exact source pairing. Requires one new build/flash; old kernel cannot run this script.
+
+After boot, keep Home Screen unlocked, close PuTTY:
+
+    powershell -ExecutionPolicy Bypass -File .\s9-rev152-auto.ps1 -Port COM125
+
+Default max3 same-boot 110s cycles; no fresh reboot between cycles. First cycle completes stage5 if necessary; after stage5, existing ABOX/Wi-Fi backoff/touch poll opt-ins are used. CPU/UFS independent fast retry enabled. One isolated parked DISP200 pulse before Auto owner, then134 only after successful actual kernel visual review of200 in an earlier cycle. Each pulse restores400 before normal OFF lease and wake; final OFF snapshot remains stock400 by design. Kernel refusal records NOT_EXERCISED/REFUSED, not PASS. Kernel fault/uncertainty stops suite, no repeated command or automatic recovery. Visual Y/N/U each wake. Same-boot resume requires exact reviewed cumulative witnesses, no pending pulse or fault.
+
+Options: -MaxCycles 1 (single continuation), -NoDispPilot (disable clock pulses), -Profile Rev152Control (disable new retry and peripheral opt-ins/pulses; startup/thermal kernel policy remains), -Profile Rev152Composite (enable existing peripheral opt-ins during qualification too), -ManualPower (physical buttons), -UsbMeter (operator USB watts, skips pulse and final OFF snapshot; input power not total device dissipation). No additional mandatory PM or long soak. Startup/thermal telemetry read at pre/post; no active thermal stress generator. Exit0 baseline panel+stage5/floor and >=2 clean transport observations plus requested reviewed pulses; exit2 evidence incomplete, natural CPU/UFS aborts independently NOT_EXERCISED and not required. Exit1 failure/incomplete. Log rev152-* includes disp-pulse.txt, rev152-before/after.txt, module.json, suite.json, raw serial. Persistent DISP/MIF/INT/PD/PSCI and UFS IRQ/zero-copy/hold remain unqualified. No hardware performance claim before logs.
