@@ -19,6 +19,7 @@ param(
     [ValidateSet(750,1000,1500)][int]$UfsQuietMs=1500,
     [switch]$ApfsCursor,
     [switch]$Integrated,
+    [string]$ResumeStock='',
     [switch]$IncludeIrq,
     [string]$ExpectedBoot='',
     [ValidateRange(-1,63)][int]$ExpectedPrior=-1,
@@ -684,6 +685,52 @@ function Get-PhaseExercise([string]$Kind,$Module){
         default {throw "Unknown phase $Kind"}
     }
 }
+# PS5.1 ConvertFrom-Json emits a top-level JSON array as one pipeline
+# object. Assign first, then normalize; never index @(... | ConvertFrom-Json).
+function Read-CycleResults([string]$Path){
+    $decoded=ConvertFrom-Json -InputObject (Get-Content -LiteralPath $Path -Raw)
+    $rows=@($decoded)
+    if(!$rows.Count){throw 'Empty cycle results'}
+    foreach($r in $rows){
+        if($null -eq $r -or $r -is [array] -or $r -isnot [pscustomobject]){throw 'Invalid cycle result shape'}
+        if(!$r.PSObject.Properties['status'] -or !$r.PSObject.Properties['bootCycle']){throw 'Incomplete cycle result shape'}
+    }
+    return $rows
+}
+function Get-StockReport([string]$Dir,[int]$Seconds){
+    $summary=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $Dir 'suite.json') -Raw)
+    Assert-Value $summary.hostPass $true 'baseline host witness'
+    Assert-Value $summary.transportStatus 'CLEAN_OBSERVED' 'baseline transport'
+    $rows=@(Read-CycleResults (Join-Path $Dir 'results.json'))
+    Assert-Value $summary.observedReviewedCycles $rows.Count 'baseline result count'
+    $boot=$rows[0].boot
+    $prior=[int]$rows[0].bootPrior
+    foreach($r in $rows){
+        Assert-Boot $boot $r.boot
+        Assert-Value $r.bootPrior $prior 'baseline prior'
+        Assert-Value $r.bootCycle ($prior+1) 'baseline cycle'
+        Assert-Value $r.status 'pass' 'baseline panel'
+        Assert-Value $r.hostPass $true 'baseline host'
+        Assert-Value $r.kernelReview 'confirmed' 'baseline review'
+        Assert-Value $r.thermalStop $false 'baseline thermal stop'
+        Assert-Value $r.profile 'Rev152' 'baseline profile'
+        Assert-Value $r.requestedOffSeconds $Seconds 'baseline duration'
+        Assert-Value $r.module.transportStatus 'CLEAN_OBSERVED' 'baseline cycle transport'
+        Assert-Value $r.module.experimentRollback 'READBACK_CONFIRMED' 'baseline rollback'
+        Assert-Value $r.module.dispAttempted $false 'baseline clock attempt'
+        Assert-Value $r.module.stockHoldStatus 'SKIPPED' 'baseline stock hold'
+        if($r.mode -cnotmatch '^cycle-[0-9]+-Rev152-[0-9]+s$'){throw 'Invalid baseline cycle directory'}
+        $p=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path (Join-Path $Dir $r.mode) 'rev1524-profile.json') -Raw)
+        foreach($k in @('p1522_ufs_irq','p1522_gl_timing_stride','p12711_hash_policy','p1523_ufs_quiet_ms','p1523_apfs_cursor')){
+            $v=if($k -eq 'p1522_gl_timing_stride'){1}elseif($k -eq 'p1523_ufs_quiet_ms'){1500}else{0}
+            Assert-Value $p.$k $v "baseline stock $k"
+        }
+        $prior=[int]$r.bootCycle
+    }
+    $last=$rows[-1]
+    if($prior -ge 64){throw 'Reviewed cycle limit reached'}
+    return [pscustomobject]@{summary=$summary;last=$last;count=$rows.Count}
+}
 function Invoke-Integrated {
     $root=$OutDir
     New-Item -ItemType Directory -Path $root -Force|Out-Null
@@ -694,13 +741,17 @@ function Invoke-Integrated {
     $cmd=$common+@('-NoDispPilot','-OutDir',$ladder,'-MaxCycles',"$MaxCycles")
     if($VisualReview){$common+='-VisualReview';$cmd+='-VisualReview'}
     if($FreshBootOnly){$cmd+='-FreshBootOnly'}
-    & $exe @cmd|Out-Host
-    $code=$LASTEXITCODE
-    if($code -notin @(0,2)){Write-Warning 'Baseline uncertain; no candidates started.';return $code}
-    $summary=Get-Content (Join-Path $ladder 'suite.json') -Raw|ConvertFrom-Json
-    Assert-Value $summary.hostPass $true 'baseline host witness'
-    $last=@(Get-Content (Join-Path $ladder 'results.json') -Raw|ConvertFrom-Json)[-1]
-    Assert-Value $last.status 'pass' 'ladder last panel'
+    if($ResumeStock){
+        $ladder=(Resolve-Path -LiteralPath $ResumeStock).Path
+        Write-Host "Reuse completed stock report: $ladder (next child must verify live boot and reviewed count)"
+    }else{
+        & $exe @cmd|Out-Host
+        $code=$LASTEXITCODE
+        if($code -notin @(0,2)){Write-Warning 'Baseline uncertain; no candidates started.';return $code}
+    }
+    $stock=Get-StockReport $ladder $OffSeconds
+    $summary=$stock.summary;$last=$stock.last
+    [ordered]@{source=$ladder;count=$stock.count;boot=$last.boot;bootCycle=$last.bootCycle;summary=$summary}|ConvertTo-Json -Depth 6|Set-Content (Join-Path $root 'baseline-reference.json') -Encoding UTF8
     $boot=$last.boot;$prior=[int]$last.bootCycle
     $results=@();$all=$true;$stageReady=[bool]$summary.stageQualified;$stock20=$false
     foreach($phase in @(Get-IntegratedPlan ([bool]$IncludeIrq))){
@@ -716,7 +767,9 @@ function Invoke-Integrated {
         & $exe @cmd|Out-Host
         $code=$LASTEXITCODE
         if($code -notin @(0,2)){Write-Warning 'Candidate stopped; no later phase started.';return $code}
-        $r=@(Get-Content (Join-Path $dir 'results.json') -Raw|ConvertFrom-Json)[-1]
+        $childRows=@(Read-CycleResults (Join-Path $dir 'results.json'))
+        Assert-Value $childRows.Count 1 'single candidate result count'
+        $r=$childRows[0]
         Assert-Boot $boot $r.boot
         Assert-Value $r.bootPrior $prior 'integrated prior'
         Assert-Value $r.bootCycle ($prior+1) 'integrated cycle'
@@ -755,7 +808,7 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
         $script:sp=[IO.Ports.SerialPort]::new($Port,115200,[IO.Ports.Parity]::None,8,[IO.Ports.StopBits]::One)
         $script:sp.Encoding=[Text.Encoding]::UTF8;$script:sp.WriteTimeout=1000
         $script:sp.Open()
-        Note "REV15.2.4 HOST HOTFIX 1 $name; prepare Home Screen, fixed brightness. Do not use PuTTY simultaneously."
+        Note "REV15.2.4 HOST HOTFIX 2 $name; prepare Home Screen, fixed brightness. Do not use PuTTY simultaneously."
         Pump 500
         $preNames=@('p1524_revision','p1523_revision','p1522_revision','p1522_disp_hold_stats','p1521_revision','p152_revision','p152_disp_stats','p150_revision','p127149_revision','p127148_revision','p127148_panel_stats','p127148_auto_stats','p127147_revision','p9_panel_stats','p1273_boot_identity','panel_id','p1271462_rx_stats','p1271462_guard_stats','p1271467_recovery_stats','p127147_stats','p1277_panel_stats','p1278_panel_stats','p127144_panel_stats','p12711_pilot_owner','p12714_thermal_stats','p1277_auto_stats')
         $before=Snapshot $preNames (Join-Path $dir 'snapshot-before.txt')
@@ -1231,10 +1284,12 @@ if(!$VisualReview -and $ManualPower){throw 'ManualPower requires VisualReview'}
 if(Test-Path -LiteralPath $OutDir){if(@(Get-ChildItem -LiteralPath $OutDir -Force).Count){throw "Output directory not empty: $OutDir"}}
 if($UsbMeter -and $OffSeconds -lt 90){throw 'Use -OffSeconds 90 or longer for external power measurements'}
 if($Integrated){
+    if($ResumeStock -and ($FreshBootOnly -or $VisualReview -or $ManualPower)){throw 'ResumeStock requires unattended existing boot'}
     if($StockHoldSeconds -or $DispLadder -or $UsbMeter -or $NoDispPilot -or $NoDispHold -or $UfsIrqSpin -or $GlExact -or $ApfsCursor -or $UfsQuietMs -ne 1500 -or $GlTimingStride -ne 1 -or $Profile -ne 'Rev152'){throw 'Integrated manages its own independent candidate profiles'}
     exit (Invoke-Integrated)
 }
 if($StockHoldSeconds -and ($DispLadder -or $UfsIrqSpin -or $GlExact -or $ApfsCursor -or $UfsQuietMs -ne 1500 -or $GlTimingStride -ne 1)){throw 'Stock control must be isolated'}
+if($ResumeStock){throw 'ResumeStock is only for Integrated'}
 if($IncludeIrq){throw 'IncludeIrq is only for Integrated; otherwise use UfsIrqSpin'}
 if(([int]($UfsIrqSpin -ne 0)+[int]([bool]$GlExact)+[int]([bool]$ApfsCursor)+[int]($UfsQuietMs -ne 1500)+[int]($GlTimingStride -ne 1)) -gt 1){throw 'Use only one independent candidate per trial'}
 Write-Host 'Rev15.2.4 host hotfix: normal Home navigation after review; no optical approval or low DISP writes. Prepare awake Home Screen, close PuTTY.'

@@ -518,3 +518,23 @@ $bad=$blank.Clone();$bad.p152_disp_stats=$bad.p152_disp_stats.Replace('attempts=
 Fail-Expected {Restore-ReviewedAwake $bad 'unsafe'}
 Assert-Value $script:navCommands.Count 0 'clock pilot must not trigger ordinary wake'
 'PASS Rev1524 ordinary blank regression, one-shot normal wake, no fake panel PASS and strict fault gates'
+
+# Actual PS5.1 JSON array regression with two reviewed cycles, plus singleton.
+$tmp=Join-Path ([IO.Path]::GetTempPath()) ('rev1524-json-'+[guid]::NewGuid().ToString('N')+'.json')
+try{
+    $rows=@([pscustomobject]@{status='pass';bootCycle=2},[pscustomobject]@{status='pass';bootCycle=3})
+    ConvertTo-Json -InputObject $rows|Set-Content -LiteralPath $tmp -Encoding UTF8
+    $parsed=@(Read-CycleResults $tmp)
+    Assert-Value $parsed.Count 2 'PS5.1 decoded rows'
+    Assert-Value $parsed[-1].status 'pass' 'scalar last status'
+    Assert-Value $parsed[-1].bootCycle 3 'last boot cycle'
+    ConvertTo-Json -InputObject @($rows[0])|Set-Content -LiteralPath $tmp -Encoding UTF8
+    $parsed=@(Read-CycleResults $tmp)
+    Assert-Value $parsed.Count 1 'singleton result'
+    Assert-Value $parsed[0].bootCycle 2 'singleton identity'
+    '[]'|Set-Content -LiteralPath $tmp -Encoding UTF8
+    Fail-Expected {Read-CycleResults $tmp}
+    '[{"status":"pass"}]'|Set-Content -LiteralPath $tmp -Encoding UTF8
+    Fail-Expected {Read-CycleResults $tmp}
+}finally{[IO.File]::Delete($tmp)}
+'PASS PS5.1 multi-cycle and singleton JSON result extraction'

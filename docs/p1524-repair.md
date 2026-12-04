@@ -15,3 +15,7 @@ Standalone stock control: `-StockHoldSeconds 20 -MaxCycles 3` (60 requires 20 sa
 ## Host hotfix: ordinary iOS blank after review
 
 The first hardware run 121705 confirmed Stage 5 and clean closure but iOS blanked the Lock Screen after approximately seven seconds. The host script now sends one ordinary Home button after confirmed host closure; a clean ordinary blank is recorded as a truncated wake window, not failed guarded panel wake. Before the next cycle (or required awake rollback), an already reviewed, unarmed, no-clock-pilot boot may use one verified ordinary wake followed by Home. No authentication entry, no repeated toggle, no relaxed panel fault/owner/thermal guards. Home ACK is not proof of Home Screen; scene evidence is reported separately. The host hotfix uses the original Rev15.2.4 kernel without rebuilding. If iOS does not accept normal navigation or a pre-review blank/fault occurs, stop safely.
+
+## Host hotfix 2: PowerShell 5.1 multi-cycle JSON
+
+Read JSON arrays into a variable before indexing, validate each baseline row and stock profile. Both baseline and single candidate result parsing are corrected. Optional `-Integrated -ResumeStock .\rev1524-20261204-122933\00-stock` reuses a clean existing stock report without repeating the baseline suite, while the next child still verifies the live boot nonce and exact reviewed cycle count before changing controls. Uses a new output directory. Resume only on the same boot, with matching OFF duration; no bypass of live preflight. Existing A0 stock comparison remains in the independent plan.
