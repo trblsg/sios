@@ -503,6 +503,10 @@ function Configure-Profile([string]$Profile,[string]$Dir,[int]$Stage){
     }
     $values|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $Dir 'profile.json') -Encoding UTF8
 }
+function Get-ExperimentProfile([int]$IrqSpin,[int]$TimingStride,[switch]$Exact){
+    # Windows PowerShell 5.1 cannot cast SwitchParameter directly to Int32.
+    return [ordered]@{p1522_ufs_irq=$IrqSpin;p1522_gl_timing_stride=$TimingStride;p12711_hash_policy=[int]([bool]$Exact)}
+}
 function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Seconds,[string]$Profile,[int]$Attempt=1){
     # Directory ordinal is local; bootCycle below is the cumulative kernel count.
     $name=('cycle-{0:D2}-{1}-{2}s' -f $Attempt,$Profile,$Seconds)
@@ -537,7 +541,7 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
         if($Prior -eq 0){Set-Once 'p127147_mode' $Selector}
         $stageBefore=Get-FieldNumber (Parse-Fields $before.p127148_auto_stats) 'stage'
         Configure-Profile $Profile $dir $stageBefore
-        $extra=[ordered]@{p1522_ufs_irq=$UfsIrqSpin;p1522_gl_timing_stride=$GlTimingStride;p12711_hash_policy=[int]$GlExact}
+        $extra=Get-ExperimentProfile $UfsIrqSpin $GlTimingStride -Exact:$GlExact
         foreach($k in $extra.Keys){
             if((Read-Field $k) -ne [string]$extra[$k]){Set-Once $k $extra[$k]}
             Assert-Value (Read-Field $k) $extra[$k] $k

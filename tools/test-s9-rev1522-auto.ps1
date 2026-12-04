@@ -402,3 +402,20 @@ $script:wakeSeen=$false;$script:fakeClock.ElapsedMilliseconds=0;$script:thermalI
 $w=Wait-DispReady $script:fakeClock 110 '.' 60
 Assert-Value $w.elapsed_ms 32000 '60s hold + reserve'
 'PASS hold ladder, bounded duration, and independent allowlist'
+# Exercise the actual experiment profile constructor with real switch
+# parameter objects, including omitted and explicitly false switches.
+$off=[System.Management.Automation.SwitchParameter]::new($false)
+$on=[System.Management.Automation.SwitchParameter]::new($true)
+foreach($flag in @($off,$on)){
+    $extra=Get-ExperimentProfile 0 1 -Exact:$flag
+    Assert-Value $extra.p12711_hash_policy ([int]([bool]$flag)) 'GL exact switch conversion'
+    if($extra.p12711_hash_policy -isnot [int]){throw 'GL policy must be integer'}
+    foreach($key in $extra.Keys){if(!(Test-WriteAllowed $key $extra[$key])){throw "profile not allowed: $key"}}
+}
+$extra=Get-ExperimentProfile 0 1
+Assert-Value $extra.p12711_hash_policy 0 'default omitted switch'
+$extra=Get-ExperimentProfile 100 256 -Exact
+Assert-Value $extra.p12711_hash_policy 1 'explicit switch'
+Assert-Value $extra.p1522_ufs_irq 100 'IRQ value'
+Assert-Value $extra.p1522_gl_timing_stride 256 'timing value'
+'PASS Windows PowerShell 5.1 experiment profile switch conversion'
