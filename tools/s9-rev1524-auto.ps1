@@ -177,7 +177,7 @@ function Assert-ScreenOn([string]$Stats){
     $s=Parse-Fields $Stats
     Assert-Fields $s @{display_requested=1;panel_asleep=0;panel_ready=1} 'awake screen'
 }
-function Assert-Preflight($Rows,[int]$Prior=0){
+function Assert-Preflight($Rows,[int]$Prior=0,[switch]$AllowReviewedBlank){
     Assert-Value $Rows.p1524_revision 1524 'Rev15.2.4 revision'
     Assert-Value $Rows.p1523_revision 1523 'Rev15.2.3 revision'
     Assert-Value $Rows.p1522_revision 1522 'Rev15.2.2 baseline'
@@ -187,7 +187,10 @@ function Assert-Preflight($Rows,[int]$Prior=0){
     Assert-Value $Rows.p127149_revision 149 'Rev149 baseline'
     Assert-Value $Rows.p127148_revision 148 'panel baseline revision'
     Assert-Value $Rows.p127147_revision 147 'baseline revision'
-    Assert-ScreenOn $Rows.p9_panel_stats
+    $screen=Parse-Fields $Rows.p9_panel_stats
+    if($AllowReviewedBlank -and $Prior -gt 0 -and $screen.display_requested -eq '0'){
+        Assert-Fields $screen @{mode=0;panel_sleep=0;panel_asleep=0;panel_ready=1} 'reviewed ordinary blank'
+    }else{Assert-ScreenOn $Rows.p9_panel_stats}
     Assert-Boot $Rows.p1273_boot_identity $Rows.p1273_boot_identity
     $id=[uint32]0
     if(![uint32]::TryParse($Rows.panel_id,[ref]$id) -or $id -notin @(0x910443,0x910453,0x910444)){throw 'Unsupported panel ID'}
@@ -215,12 +218,12 @@ function Assert-Preflight($Rows,[int]$Prior=0){
 }
 # Infer the next cycle only from coherent live kernel witnesses, never from
 # a local results.json or a guessed count. The kernel rearm remains authoritative.
-function Get-ResumePrior($Rows,[switch]$FreshOnly){
+function Get-ResumePrior($Rows,[switch]$FreshOnly,[switch]$AllowReviewedBlank){
     $p=Parse-Fields $Rows.p127148_panel_stats
     $n=Get-FieldNumber $p 'cycles'
     if($n -gt 63){throw 'Guarded cycle limit reached (64 per boot); no rearm'}
     if($FreshOnly -and $n -ne 0){throw 'FreshBootOnly: existing reviewed cycles; no rearm'}
-    Assert-Preflight $Rows ([int]$n)
+    Assert-Preflight $Rows ([int]$n) -AllowReviewedBlank:$AllowReviewedBlank
     Assert-Fields (Parse-Fields $Rows.p152_disp_stats) @{fault=0;active=0;pending=0;persistent=0} 'park pulse idle'
     Assert-Fields (Parse-Fields $Rows.p1522_disp_hold_stats) @{fault=0;active=0;pending_ms=0;composite=0} 'park hold idle'
     $s=Parse-Fields $Rows.p127147_stats
@@ -232,6 +235,7 @@ function Get-ResumePrior($Rows,[switch]$FreshOnly){
     $panel=Parse-Fields $Rows.p1277_panel_stats
     Assert-Fields $g @{epoch=$n;parks=$n;adopts=$n;releases=$n;awake_abort_faults=0} 'cumulative guard'
     $hostReviews=Get-FieldNumber $p 'host_reviews'
+    if($hostReviews -gt $n){throw 'Invalid host review count'}
     Assert-Fields $review @{host_clean=$n;visual_pass=($n-$hostReviews);visual_fail=0;post_active=0} 'cumulative review'
     # p1278_panel_stats.reviewed is a mode bitmask, not a count.
     # p127148_panel_stats.reviewed is the actual cumulative review count.
@@ -453,6 +457,77 @@ function Get-ButtonReply([string]$Text){
     if($Text -cmatch 'usb: button: pressed and let go[\r\n]'){return 'ack'}
     return ''
 }
+# Ordinary navigation only. No credential entry, no retry on missing ACK.
+function Send-NavigationOnce([string]$Button,[string]$Purpose){
+    if($Button -notin @('lock','home')){throw 'Invalid navigation button'}
+    if($script:navSent.ContainsKey($Purpose)){throw "Navigation already attempted: $Purpose"}
+    [void](Read-Chunk);Assert-Thermal
+    $script:navSent[$Purpose]=$true
+    Note "AUTO NAV $Purpose : one button $Button"
+    $script:sp.Write("button $Button"+[char]10)
+    $clock=[Diagnostics.Stopwatch]::StartNew();$buf=''
+    do{
+        $buf+=Read-Chunk;Assert-Thermal
+        $reply=Get-ButtonReply $buf
+        if($reply -eq 'ack'){Note "AUTO NAV $Purpose release ACK";return}
+        if($reply -eq 'error'){throw "Navigation $Purpose refused; no retry"}
+        if($buf.Length -gt 65536){$buf=$buf.Substring($buf.Length-8192)}
+        Start-Sleep -Milliseconds 30
+    }while($clock.ElapsedMilliseconds -lt 3000)
+    throw "Navigation $Purpose outcome uncertain; no retry"
+}
+function Invoke-ReviewedHome([string]$Purpose){
+    $p=Parse-Fields (Read-Field 'p9_panel_stats' 1 1500)
+    if($p.display_requested -eq '0'){
+        Assert-Fields $p @{mode=0;panel_sleep=0;panel_asleep=0;panel_ready=1} 'ordinary blank before Home'
+        return 'SKIPPED_IOS_BLANK'
+    }
+    Assert-Fields $p @{display_requested=1;panel_asleep=0;panel_ready=1} 'Home navigation'
+    Send-NavigationOnce 'home' $Purpose
+    return 'ONE_NORMAL_HOME_ACK'
+}
+function Restore-ReviewedAwake($Rows,[string]$Purpose){
+    # Only a fully closed, restored, unarmed cycle may use ordinary wake.
+    # This is NOT a retry of the guarded wake. All original guards remain.
+    $prior=Get-ResumePrior $Rows -AllowReviewedBlank
+    $p=Parse-Fields $Rows.p9_panel_stats
+    if($p.display_requested -eq '1'){return $prior}
+    if(!$prior){throw 'Cannot wake an unqualified boot automatically'}
+    Assert-Fields (Parse-Fields $Rows.p152_disp_stats) @{attempts=0;pending=0;qual=0;transport_uncertain=0} 'ordinary wake no clock pilot'
+    Assert-Boot $Rows.p1273_boot_identity (Read-Field 'p1273_boot_identity' 1 1500)
+    Assert-Fields (Parse-Fields (Read-Field 'p127148_panel_stats' 1 1500)) @{cycles=$prior;reviewed=$prior;attempted=1;armed=0;pending=0;fenced=0} 'ordinary wake closed'
+    Assert-Fields (Parse-Fields (Read-Field 'p127148_auto_stats' 1 1500)) @{owner=0;enabled=0;lease=0;timeout=0;fault=0} 'ordinary wake owner'
+    $live=Parse-Fields (Read-Field 'p9_panel_stats' 1 1500)
+    if($live.display_requested -eq '1'){Assert-Fields $live @{mode=0;panel_sleep=0;panel_asleep=0;panel_ready=1} 'ordinary wake already on';return $prior}
+    Assert-Fields $live @{mode=0;display_requested=0;panel_sleep=0;panel_asleep=0;panel_ready=1} 'ordinary wake live'
+    Send-NavigationOnce 'lock' "$Purpose-wake"
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    do{
+        $p=Parse-Fields (Read-Field 'p9_panel_stats' 1 1500)
+        if($p.display_requested -eq '1'){
+            Assert-Fields $p @{mode=0;panel_sleep=0;panel_asleep=0;panel_ready=1} 'ordinary wake ready'
+            if((Invoke-ReviewedHome "$Purpose-home") -ne 'ONE_NORMAL_HOME_ACK'){throw 'Ordinary wake blanked before Home; no second toggle'}
+            return $prior
+        }
+        Pump 100
+    }while($clock.ElapsedMilliseconds -lt 4000)
+    throw 'Ordinary wake not observed; no second toggle'
+}
+function Observe-WakeWindow([int]$Seconds){
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    do{
+        $p=Parse-Fields (Read-Field 'p9_panel_stats' 1 1500)
+        if($p.display_requested -eq '0'){
+            Assert-Fields $p @{mode=0;panel_sleep=0;panel_asleep=0;panel_ready=1} 'postreview ordinary blank'
+            return @{status='TRUNCATED_IOS_BLANK';observed_ms=$clock.ElapsedMilliseconds;requested_ms=$Seconds*1000}
+        }
+        Assert-Fields $p @{mode=0;panel_sleep=0;display_requested=1;panel_asleep=0;panel_ready=1} 'wake workload'
+        if($clock.ElapsedMilliseconds -ge $Seconds*1000){
+            return @{status='OBSERVED_ON';observed_ms=$clock.ElapsedMilliseconds;requested_ms=$Seconds*1000}
+        }
+        Pump ([int][Math]::Max(0,[Math]::Min(1000,($Seconds*1000-$clock.ElapsedMilliseconds))))
+    }while($true)
+}
 function Send-PowerOnce([string]$Phase){
     if($script:powerSent.ContainsKey($Phase)){throw "Power $Phase already attempted; do not repeat"}
     $screen=Parse-Fields (Read-Field 'p9_panel_stats' 1 1500)
@@ -667,7 +742,7 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
     New-Item -ItemType Directory -Path $dir | Out-Null
     $script:sp=$null;$script:log=$null;$script:events=$null
     $script:stopSeen=$false;$script:tail='';$script:monitor=$false
-    $script:selector=$Selector;$script:guard=[int]($Selector -eq 2);$script:offSeen=$false;$script:wakeSeen=$false;$script:powerSent=@{}
+    $script:selector=$Selector;$script:guard=[int]($Selector -eq 2);$script:offSeen=$false;$script:wakeSeen=$false;$script:powerSent=@{};$script:navSent=@{}
     $status='incomplete';$detail='';$boot='';$visual='unreviewed';$hostPass=$false;$kernelReview='not_attempted'
     $Power=$Seconds -ge 90
     $auto=$true
@@ -680,13 +755,20 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
         $script:sp=[IO.Ports.SerialPort]::new($Port,115200,[IO.Ports.Parity]::None,8,[IO.Ports.StopBits]::One)
         $script:sp.Encoding=[Text.Encoding]::UTF8;$script:sp.WriteTimeout=1000
         $script:sp.Open()
-        Note "REV15.2.4 $name; keep screen ON, Home Screen, fixed brightness. Do not use PuTTY simultaneously."
+        Note "REV15.2.4 HOST HOTFIX 1 $name; prepare Home Screen, fixed brightness. Do not use PuTTY simultaneously."
         Pump 500
         $preNames=@('p1524_revision','p1523_revision','p1522_revision','p1522_disp_hold_stats','p1521_revision','p152_revision','p152_disp_stats','p150_revision','p127149_revision','p127148_revision','p127148_panel_stats','p127148_auto_stats','p127147_revision','p9_panel_stats','p1273_boot_identity','panel_id','p1271462_rx_stats','p1271462_guard_stats','p1271467_recovery_stats','p127147_stats','p1277_panel_stats','p1278_panel_stats','p127144_panel_stats','p12711_pilot_owner','p12714_thermal_stats','p1277_auto_stats')
         $before=Snapshot $preNames (Join-Path $dir 'snapshot-before.txt')
         $boot=$before.p1273_boot_identity
         if($PreviousBoot){Assert-Boot $PreviousBoot $boot}
-        $livePrior=Get-ResumePrior $before -FreshOnly:($FreshBootOnly -and $Attempt -eq 1)
+        $livePrior=Get-ResumePrior $before -FreshOnly:($FreshBootOnly -and $Attempt -eq 1) -AllowReviewedBlank:(!$VisualReview)
+        if(!$VisualReview -and (Parse-Fields $before.p9_panel_stats).display_requested -eq '0'){
+            if($Prior -ge 0){Assert-Value $livePrior $Prior 'expected reviewed cycle count before navigation'}
+            [void](Restore-ReviewedAwake $before 'preflight')
+            $before=Snapshot $preNames (Join-Path $dir 'snapshot-resumed-awake.txt')
+            Assert-Boot $boot $before.p1273_boot_identity
+            Assert-Value (Get-ResumePrior $before) $livePrior 'ordinary wake preserved reviewed count'
+        }
         if($Prior -ge 0){Assert-Value $livePrior $Prior 'expected reviewed cycle count'}
         $Prior=$livePrior;$admittedPrior=$Prior
         if(!$VisualReview){Assert-Fields (Parse-Fields $before.p152_disp_stats) @{attempts=0;qual=0;pending=0} 'unattended requires no prior clock pilot'}
@@ -744,7 +826,12 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
         # rearm. Do not leave a consumed rearm if supplemental reads fail.
         $admission=Snapshot $preNames (Join-Path $dir 'snapshot-admission.txt')
         Assert-Boot $boot $admission.p1273_boot_identity
-        Assert-Value (Get-ResumePrior $admission) $Prior 'unchanged reviewed cycle count'
+        Assert-Value (Get-ResumePrior $admission -AllowReviewedBlank:(!$VisualReview)) $Prior 'unchanged reviewed cycle count'
+        if(!$VisualReview -and (Parse-Fields $admission.p9_panel_stats).display_requested -eq '0'){
+            [void](Restore-ReviewedAwake $admission 'admission')
+            Assert-ScreenOn (Read-Field 'p9_panel_stats' 1 1500)
+            Assert-Fields (Parse-Fields (Read-Field 'p127148_panel_stats' 1 1500)) @{cycles=$Prior;reviewed=$Prior;attempted=1;armed=0;pending=0;fenced=0} 'admission ordinary wake preserved count'
+        }
         Assert-Value (Get-FieldNumber (Parse-Fields $admission.p127148_auto_stats) 'stage') (Get-FieldNumber (Parse-Fields $before.p127148_auto_stats) 'stage') 'unchanged idle stage'
         if($Prior -gt 0){
             Set-Once 'p127148_rearm' 1
@@ -899,15 +986,20 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
         }else{Note 'No review command: host evidence failed or optical result uncertain.'}
         if($hostPass -and $key -in @('Y','H')){
             $status='pass';$detail=if($key -eq 'Y'){'Host and operator visual PASS'}else{'Kernel/frame PASS; optical not observed'}
+            if(!$VisualReview){
+                $sceneRaw=Get-Content -LiteralPath (Join-Path $dir 'serial.log') -Raw
+                $scenes=[regex]::Matches($sceneRaw,'hi: scene home=([01])[^\r\n]*')
+                $evidence['homeBeforeNavigation']=if($scenes.Count){$scenes[$scenes.Count-1].Groups[1].Value}else{'unknown'}
+                $evidence['homeNavigation']=Invoke-ReviewedHome 'postreview-home'
+            }
             # Passive post-wake geometry is supplemental; failure does not change optical evidence.
             try{Set-Once 'p127147_scanout_probe' 1}catch{Note "Supplemental scanout probe unavailable: $($_.Exception.Message)"}
         }else{$status='fail';$detail="Host: $hostError; visual: $visual"}
         Assert-Thermal
         if($status -eq 'pass' -and $PostWakeSeconds){
-            Note "Retain wake workload window: $PostWakeSeconds s, leave Home Screen ON"
-            Pump ($PostWakeSeconds*1000)
-            Assert-Thermal
-            Assert-ScreenOn (Read-Field 'p9_panel_stats')
+            Note "Retain wake workload window: $PostWakeSeconds s"
+            if($VisualReview){Pump ($PostWakeSeconds*1000);Assert-Thermal;Assert-ScreenOn (Read-Field 'p9_panel_stats')}
+            else{$evidence['wakeWindow']=Observe-WakeWindow $PostWakeSeconds;Note "Wake workload: $($evidence.wakeWindow.status)"}
         }
         $cpuKeys=@(0..7|ForEach-Object {'p1523_cpu_wake'+$_})
         $cpuWake=Snapshot $cpuKeys (Join-Path $dir 'wake-cpu.txt') -Optional
@@ -1053,6 +1145,16 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
         $evidence['glTimingObserved']=$false
         $evidence['glExactObserved']=$false
         if($status -eq 'pass'){
+            # Read-only collection above is valid even after a normal iOS blank.
+            # Before changing controls, require a live fully restored awake state.
+            $needsAwakeRollback=($quietEffective -ne 1500) -or $UfsIrqSpin -or $GlExact -or ($GlTimingStride -ne 1) -or $ApfsCursor
+            if(!$VisualReview -and $needsAwakeRollback -and (Parse-Fields (Read-Field 'p9_panel_stats')).display_requested -eq '0'){
+                $resume=Snapshot $preNames (Join-Path $dir 'snapshot-postblank.txt')
+                Assert-Boot $boot $resume.p1273_boot_identity
+                Assert-Value (Get-ResumePrior $resume -AllowReviewedBlank) ($Prior+1) 'postblank reviewed count'
+                [void](Restore-ReviewedAwake $resume 'rollback')
+                $evidence['ordinaryWakeForRollback']=$true
+            }
             if($UfsIrqSpin){Assert-ReadFingerprints $fingerA @(Get-ReadFingerprints (Join-Path $dir 'ufs-read-B-after.txt'))}
             foreach($k in @('p1522_ufs_irq','p1522_gl_timing_stride','p12711_hash_policy','p1523_ufs_quiet_ms','p1523_apfs_cursor')){
                 $stock=if($k -eq 'p1522_gl_timing_stride'){1}elseif($k -eq 'p1523_ufs_quiet_ms'){1500}else{0}
@@ -1062,7 +1164,10 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
             if($UfsIrqSpin){Assert-ReadFingerprints $fingerA @(Get-ReadFingerprints (Join-Path $dir 'ufs-read-A-after.txt'));$evidence['ufsReadIntegrity']='SAMPLED_READ_MATCH'}
             if($ApfsCursor -and $apfsA){Assert-DirFingerprint $apfsA (Get-DirFingerprint (Join-Path $dir 'apfs-dir-A-after.txt'));$evidence['apfsDirIntegrity']='SAMPLED_DIRECTORY_MATCH'}
             $evidence['experimentRollback']='READBACK_CONFIRMED'
-            if($GlExact -or $GlTimingStride -ne 1){Pump 5000;Assert-ScreenOn (Read-Field 'p9_panel_stats')}
+            if($GlExact -or $GlTimingStride -ne 1){
+                if($VisualReview){Pump 5000;Assert-ScreenOn (Read-Field 'p9_panel_stats')}
+                else{$evidence['glFlushWindow']=Observe-WakeWindow 5}
+            }
             $raw=Get-Content -LiteralPath (Join-Path $dir 'serial.log') -Raw
             $marker=if($GlExact){'usb> sysctl kern.hakios.p12711_hash_policy=1'}elseif($GlTimingStride -ne 1){'usb> sysctl kern.hakios.p1522_gl_timing_stride='+$GlTimingStride}else{''}
             if($marker){$at=$raw.IndexOf($marker);if($at -ge 0){$raw=$raw.Substring($at)}else{$raw=''}}
@@ -1070,6 +1175,15 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
             $evidence['glEpochs']=$epochs
             $evidence['glTimingObserved']=@($epochs|Where-Object {[uint64]$_.timed -gt 0}).Count -gt 0
             $evidence['glExactObserved']=@($epochs|Where-Object {[uint64]$_.compares -gt 0}).Count -gt 0
+        }
+        if(!$VisualReview){
+            $sceneRaw=Get-Content -LiteralPath (Join-Path $dir 'serial.log') -Raw
+            $navAt=$sceneRaw.LastIndexOf('usb> button home')
+            $evidence['homeSceneStatus']='NOT_OBSERVED'
+            if($navAt -ge 0){
+                $scenes=[regex]::Matches($sceneRaw.Substring($navAt),'hi: scene home=([01])[^\r\n]*')
+                if($scenes.Count){$evidence['homeSceneStatus']=if($scenes[$scenes.Count-1].Groups[1].Value -eq '1'){'HOME_OBSERVED'}else{'NON_HOME_OBSERVED'}}
+            }
         }
         if($evidence.off_ms -gt 0 -and $null -ne $evidence.floor598_ms){$evidence['floor598_pct']=[Math]::Round(100.0*$evidence.floor598_ms/$evidence.off_ms,2)}
         if(!$evidence.moduleExercised){Note 'Panel PASS independent: stage or event not exercised; no fabricated module PASS.'}
@@ -1123,7 +1237,7 @@ if($Integrated){
 if($StockHoldSeconds -and ($DispLadder -or $UfsIrqSpin -or $GlExact -or $ApfsCursor -or $UfsQuietMs -ne 1500 -or $GlTimingStride -ne 1)){throw 'Stock control must be isolated'}
 if($IncludeIrq){throw 'IncludeIrq is only for Integrated; otherwise use UfsIrqSpin'}
 if(([int]($UfsIrqSpin -ne 0)+[int]([bool]$GlExact)+[int]([bool]$ApfsCursor)+[int]($UfsQuietMs -ne 1500)+[int]($GlTimingStride -ne 1)) -gt 1){throw 'Use only one independent candidate per trial'}
-Write-Host 'Rev15.2.4: prepare awake Home Screen, disable auto-lock, close PuTTY. Default unattended; no optical approval or low DISP writes.'
+Write-Host 'Rev15.2.4 host hotfix: normal Home navigation after review; no optical approval or low DISP writes. Prepare awake Home Screen, close PuTTY.'
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 $results=@();$previous=$ExpectedBoot;$prior=$ExpectedPrior
 for($i=0;$i -lt $MaxCycles;$i++){

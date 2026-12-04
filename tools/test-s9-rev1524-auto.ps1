@@ -468,3 +468,53 @@ $a=@{hash='abcd';entries='5';bytes='120';offset='120';calls='2';eof='1'}
 Assert-DirFingerprint $a $a
 $b=$a.Clone();$b.hash='ffff';Fail-Expected {Assert-DirFingerprint $a $b}
 'PASS host-only closure, stock control allowlist, epoch evidence and directory fingerprint'
+# Regression: the real Rev1524 failure had a reviewed guarded cycle and
+# ordinary iOS blank (mode=0, not panel_asleep). Never loosen strict preflight.
+$blank=New-ResumeFixture 1 5
+$blank.p127148_panel_stats=$blank.p127148_panel_stats.Replace('host_reviews=0','host_reviews=1')
+$blank.p127147_stats=$blank.p127147_stats.Replace('visual_pass=1','visual_pass=0')
+$blank.p127144_panel_stats=$blank.p127144_panel_stats.Replace('visual_pass=1','visual_pass=0')
+$blank.p9_panel_stats=$blank.p9_panel_stats.Replace('display_requested=1','display_requested=0')
+$blank.p152_disp_stats+=' attempts=0'
+Fail-Expected {Get-ResumePrior $blank}
+Assert-Value (Get-ResumePrior $blank -AllowReviewedBlank) 1 'ordinary blank after confirmed closure'
+foreach($case in @(
+    @('p9_panel_stats','panel_asleep=0','panel_asleep=1'),
+    @('p9_panel_stats','mode=0','mode=1'),
+    @('p127148_panel_stats','pending=0','pending=1'),
+    @('p127148_panel_stats','armed=0','armed=1'),
+    @('p127148_auto_stats','lease=0','lease=1'),
+    @('p1271462_guard_stats','violations=0','violations=1'),
+    @('p12714_thermal_stats','stop=0','stop=1')
+)){
+    $bad=$blank.Clone();$bad[$case[0]]=$bad[$case[0]].Replace($case[1],$case[2])
+    Fail-Expected {Get-ResumePrior $bad -AllowReviewedBlank}
+}
+$fresh=New-ResumeFixture 0 0
+$fresh.p9_panel_stats=$blank.p9_panel_stats
+Fail-Expected {Get-ResumePrior $fresh -AllowReviewedBlank}
+# Check ordinary wake actual function under mocks. No arbitrary resend.
+$script:navCommands=@();$script:fixture=$blank.Clone();$script:screen=$blank.p9_panel_stats
+function Read-Field([string]$Name,[int]$Attempts=3,[int]$TimeoutMs=2000){
+    if($Name -eq 'p9_panel_stats'){return $script:screen}
+    return $script:fixture[$Name]
+}
+function Send-NavigationOnce([string]$Button,[string]$Purpose){
+    $script:navCommands+=("$Purpose="+$Button)
+    if($Button -eq 'lock'){$script:screen=$script:screen.Replace('display_requested=0','display_requested=1')}
+}
+function Pump([int]$Milliseconds){}
+Assert-Value (Restore-ReviewedAwake $blank 'resume') 1 'ordinary wake count'
+Assert-Value ($script:navCommands -join ',') 'resume-wake=lock,resume-home=home' 'exact normal wake and Home'
+$script:navCommands=@();$script:screen=$blank.p9_panel_stats
+Assert-Value (Invoke-ReviewedHome 'postreview') 'SKIPPED_IOS_BLANK' 'do not press Home on already blank display'
+Assert-Value $script:navCommands.Count 0 'no blind Home'
+$w=Observe-WakeWindow 16
+Assert-Value $w.status 'TRUNCATED_IOS_BLANK' 'clean blank preserves evidence'
+$script:screen=$script:screen.Replace('panel_asleep=0','panel_asleep=1')
+Fail-Expected {Observe-WakeWindow 16}
+$script:screen=$blank.p9_panel_stats
+$bad=$blank.Clone();$bad.p152_disp_stats=$bad.p152_disp_stats.Replace('attempts=0','attempts=1')
+Fail-Expected {Restore-ReviewedAwake $bad 'unsafe'}
+Assert-Value $script:navCommands.Count 0 'clock pilot must not trigger ordinary wake'
+'PASS Rev1524 ordinary blank regression, one-shot normal wake, no fake panel PASS and strict fault gates'
