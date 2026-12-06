@@ -1,8 +1,8 @@
 {
   "name": "sios-installer-verification",
   "private": true,
-  "version": "15.2.11",
+  "version": "15.2.12",
   "scripts": {
-    "test": "node tools/test-p1531-installer.mjs"
+    "test": "node tools/test-p1532-installer.mjs"
   }
 }
