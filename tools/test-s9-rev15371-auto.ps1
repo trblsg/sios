@@ -943,3 +943,9 @@ $z.epoch='5';Assert-Value (Get-WifiReuseWitness $a $z).status 'NOT_COMPARABLE_LI
 $z=$a.Clone();$z.pending_saved='1';Assert-Value (Get-WifiReuseWitness $a $z).status 'OBSERVED_PENDING_ONLY' 'pending is not RF avoided'
 $z.strict='2';Fail-Expected {Get-WifiReuseWitness $a $z}
 'PASS P15371 separate lease authority, poster hit and Wi-Fi evidence'
+$complete=@{homeNavigation='ONE_NORMAL_HOME_ACK';wakeWindow=@{status='OBSERVED_ON'};posterRollback='READBACK_CONFIRMED'}
+if(!(Test-PosterWindowComplete $complete)){throw 'full reviewed awake window rejected'}
+$bad=$complete.Clone();$bad.homeNavigation='SKIPPED_IOS_BLANK';if(Test-PosterWindowComplete $bad){throw 'blank Home accepted'}
+$bad=$complete.Clone();$bad.wakeWindow=@{status='TRUNCATED_IOS_BLANK'};if(Test-PosterWindowComplete $bad){throw 'truncated wake counted as full window'}
+$bad=$complete.Clone();$bad.posterRollback='UNCONFIRMED';if(Test-PosterWindowComplete $bad){throw 'unconfirmed lease accepted'}
+'PASS P15371 reviewed Home and complete postwake window gate'

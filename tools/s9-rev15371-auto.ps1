@@ -598,6 +598,9 @@ function Restore-ReviewedAwake($Rows,[string]$Purpose){
     }while($clock.ElapsedMilliseconds -lt 4000)
     throw 'Ordinary wake not observed; no second toggle'
 }
+function Test-PosterWindowComplete($Evidence){
+    return $Evidence.homeNavigation -eq 'ONE_NORMAL_HOME_ACK' -and $Evidence.wakeWindow.status -eq 'OBSERVED_ON' -and $Evidence.posterRollback -eq 'READBACK_CONFIRMED'
+}
 function Observe-WakeWindow([int]$Seconds){
     $clock=[Diagnostics.Stopwatch]::StartNew()
     do{
@@ -2113,6 +2116,9 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
         Note "Verified boot $boot; reviewed cycles=$Prior; stage=$((Parse-Fields $before.p127148_auto_stats).stage)"
         Assert-Boot $boot (Read-Field 'p1273_boot_identity')
         Assert-FloorIdle (Parse-Fields (Read-Field 'p1533_floor_stats'))
+        if($PosterCacheSeconds -or $WifiReuseSeconds -or $DispLadder){
+            Assert-Value (Read-Field 'p1522_ufs_irq') 0 'independent cycle requires polling stock; run BootIrqEvidence first after i37=1 reboot'
+        }
         if($PosterCacheSeconds -or $WifiReuseSeconds){
             Assert-Value (Read-Field 'p15371_poster') 0 'poster stock before cycle'
             Assert-Value (Parse-Fields (Read-Field 'p15371_wifi_stats')).active 0 'WiFi reuse off before cycle'
@@ -2393,9 +2399,16 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
             $evidence['posterWindowOffset']=(Get-Content -LiteralPath (Join-Path $dir 'serial.log') -Raw).Length
             if($Attempt -eq 2){Set-Once 'p15371_poster' $PosterCacheSeconds;Assert-Value (Read-Field 'p15371_poster') 1 'poster cache lease active before wake'}
         }
+        if($VisualReview){
+            # Discard keys queued before wake, never discard an actual early optical response.
+            while([Console]::KeyAvailable){[void][Console]::ReadKey($true)}
+            Note 'On visible wake, inspect and press Y/N/U on the PC immediately. Do not wait for the HOST PASS message.'
+        }
         if($ManualPower){Note 'WAKE NOW: press physical Power ONCE.'}else{Send-PowerOnce 'wake'}
         Wait-Flag 'wakeSeen' 25
-        if($VisualReview){Note 'Inspect display immediately; keep screen ON.'}else{Note 'Automatic wake; collecting kernel witnesses. No optical claim.'}
+        if($VisualReview){
+            Note 'Inspect the visible display NOW: press Y/N/U on the PC immediately after inspection; do not wait for HOST PASS. The key is buffered while kernel evidence is collected. Do not press Power or Home on the phone.'
+        }else{Note 'Automatic wake; collecting kernel witnesses. No optical claim.'}
         Wait-Post29
         $afterNames=@('p127148_panel_stats','p127148_auto_stats','p127147_stats','p1271462_guard_stats','p1277_panel_stats','p1278_panel_stats','p127144_panel_stats','p1271467_recovery_stats','p12711_pilot_owner','p12714_thermal_stats','p1273_boot_identity')
         $after=Snapshot $afterNames (Join-Path $dir 'snapshot-after.txt')
@@ -2406,7 +2419,7 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
             $hostPass=$true}catch{$hostError=$_.Exception.Message;Note "HOST FAIL: $hostError"}
         if($hostPass){Note 'HOST PASS: command and frame evidence only, not visual result.'}
         $key='H'
-        if($VisualReview){$key=Ask-Key 'Y=clean, N=black bands/flicker/blank, U=unsure.' @('Y','N','U')}
+        if($VisualReview){$key=Ask-Key 'Y=clean, N=black bands/flicker/blank, U=unsure. If already entered, buffered key will be used.' @('Y','N','U') 5}
         $visual=switch($key){'Y'{'clean'} 'N'{'fail'} 'U'{'unsure'} 'H'{'not_observed'}}
         if($hostPass -and $key -ne 'U'){
             Assert-Boot $boot (Read-Field 'p1273_boot_identity')
@@ -2435,7 +2448,8 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
         }else{Note 'No review command: host evidence failed or optical result uncertain.'}
         if($hostPass -and $key -in @('Y','H')){
             $status='pass';$detail=if($key -eq 'Y'){'Host and operator visual PASS'}else{'Kernel/frame PASS; optical not observed'}
-            if(!$VisualReview){
+            if(!$VisualReview -or $PosterCacheSeconds -or $WifiReuseSeconds -or $DispLadder){
+                # Normal Home navigation only AFTER the exact review ACK and owner release.
                 $sceneRaw=Get-Content -LiteralPath (Join-Path $dir 'serial.log') -Raw
                 $scenes=[regex]::Matches($sceneRaw,'hi: scene home=([01])[^\r\n]*')
                 $evidence['homeBeforeNavigation']=if($scenes.Count){$scenes[$scenes.Count-1].Groups[1].Value}else{'unknown'}
@@ -2447,7 +2461,7 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
         Assert-Thermal
         if($status -eq 'pass' -and $PostWakeSeconds){
             Note "Retain wake workload window: $PostWakeSeconds s"
-            if($VisualReview){Pump ($PostWakeSeconds*1000);Assert-Thermal;Assert-ScreenOn (Read-Field 'p9_panel_stats')}
+            if($VisualReview -and !$PosterCacheSeconds){Pump ($PostWakeSeconds*1000);Assert-Thermal;Assert-ScreenOn (Read-Field 'p9_panel_stats')}
             else{$evidence['wakeWindow']=Observe-WakeWindow $PostWakeSeconds;Note "Wake workload: $($evidence.wakeWindow.status)"}
         }
         if($PosterCacheSeconds){
@@ -2458,6 +2472,9 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
             $evidence['posterRadioAfter']=Get-RadioOff
             Assert-RadioOffStable $evidence.posterRadioBefore $evidence.posterRadioAfter
             if($Attempt -ne 2 -and $evidence.posterWindow.observed){throw 'Poster stock leg used candidate'}
+            if($status -eq 'pass' -and !(Test-PosterWindowComplete $evidence)){
+                $status='incomplete';throw 'Panel review confirmed and poster lease restored, but post-wake observation truncated; no further arm. Keep Auto-Lock Never and Home awake.'
+            }
         }
         if($WifiReuseSeconds){
             if($Attempt -eq 2){Set-Once 'p15371_wifi_reuse' 0}
@@ -2892,8 +2909,8 @@ for($i=0;$i -lt $MaxCycles;$i++){
     if($StockHoldSeconds -and !$suite.stockHoldObserved){$suite.requestedEvidenceComplete=$false}
     if($ExpectedWifiLink -ge 0){$suite['wifiLinkControl']=$r.module.wifiLinkControl;if($r.module.wifiLinkControl -ne ('OBSERVED_STABLE_LINK_'+$ExpectedWifiLink)){$suite.requestedEvidenceComplete=$false}}
     if($PosterCacheSeconds){
-        $suite['posterABA']=@($results|ForEach-Object {@{candidate=$_.module.posterCacheCandidate;witness=$_.module.posterWindow;rollback=$_.module.posterRollback;render=$_.module.wakeRenderWitness}})
-        $suite.requestedEvidenceComplete=$results.Count -eq 3 -and $suite.panelPass -and $suite.transportStatus -eq 'CLEAN_OBSERVED' -and $results[1].module.posterWindow.observed -and @($results|Where-Object {$_.module.posterRollback -ne 'READBACK_CONFIRMED'}).Count -eq 0
+        $suite['posterABA']=@($results|ForEach-Object {@{candidate=$_.module.posterCacheCandidate;witness=$_.module.posterWindow;rollback=$_.module.posterRollback;render=$_.module.wakeRenderWitness;wakeWindow=$_.module.wakeWindow;homeNavigation=$_.module.homeNavigation}})
+        $suite.requestedEvidenceComplete=$results.Count -eq 3 -and $suite.panelPass -and $suite.transportStatus -eq 'CLEAN_OBSERVED' -and $results[1].module.posterWindow.observed -and @($results|Where-Object {!(Test-PosterWindowComplete $_.module)}).Count -eq 0
     }
     if($WifiReuseSeconds){
         $suite['wifiReuseABA']=@($results|ForEach-Object {$_.module.wifiReuse})

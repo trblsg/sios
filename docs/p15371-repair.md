@@ -16,7 +16,8 @@ Poster wake A/B/A (same boot, three stock-clock optical-reviewed cycles, cache o
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\s9-rev15371-auto.ps1 -Port COM125 -PosterCacheSeconds 120 -NoDispPilot -VisualReview -MaxCycles 3 -OffSeconds 30 -PostWakeSeconds 30
 ```
-Review Y/N/U when prompted. Cache hit evidence means avoided native pipeline creation, not total heat savings. No global display-link pause, direct FBO or disk shader cache.
+Set Auto-Lock to Never if available and start at Home. At visible wake, inspect immediately and press Y/N/U on the PC without waiting for HOST PASS (key buffered after the pre-wake drain); five seconds maximum at the final prompt. No review is sent if display has already blanked. After confirmed review the host uses one ordinary Home navigation; if the 30s post-wake window truncates, the trial is incomplete and no further arm. Never press Power/Home on the phone during the trial unless using ManualPower. Cache hit evidence means avoided native pipeline creation, not total heat savings.
+If the previous run stopped with review_pending=1, reboot (no reflash), then run BootIrqEvidence to restore polling if i37=1 was used. Do not retry review or rearm a pending cycle. The host-only wake timing fix does not change the pinned kernel. No global display-link pause, direct FBO or disk shader cache.
 
 Expanded APFS and optional independent GPU/adaptive stages:
 ```powershell
