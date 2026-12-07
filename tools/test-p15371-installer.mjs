@@ -1,0 +1,20 @@
+// Verify the real shell guard and PowerShell protocol mocks, not a device build.
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+const env={...process.env};
+if(process.platform==='win32'){
+    const git=path.join(process.env.ProgramFiles||'C:\\Program Files','Git');
+    const bash=path.join(git,'bin','bash.exe');
+    if(!env.BASH_PATH && existsSync(bash))env.BASH_PATH=bash;
+    env.Path=[path.join(git,'bin'),path.join(git,'cmd'),env.Path||env.PATH||''].join(path.delimiter);
+    env.PATH=env.Path;
+}
+function check(cmd,args){
+    const r=spawnSync(cmd,args,{env,stdio:'inherit'});
+    if(r.error)throw r.error;
+    if(r.status!==0)process.exit(r.status??1);
+}
+check(process.execPath,['tools/test-p1273-build-guard.mjs']);
+check(process.platform==='win32'?'powershell.exe':'pwsh',['-NoProfile','-ExecutionPolicy','Bypass','-File','tools/test-s9-rev15371-auto.ps1']);
+console.log('PASS installer source guard and host mocks (native/device validation separate)');

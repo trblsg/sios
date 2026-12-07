@@ -1,0 +1,37 @@
+# Rev15.2.17.1 — one build, independent qualification
+
+Kernel: s9/p15-2-17-adaptive-idle, exact lock tools/p15371-kernel.sha. Installer branch fix/s9-p1537-installer. XNU stays at cb31ff14801b1807b0f5f33ca2b08628ecbe022e. Use previous P1537 boot args; optionally append i37=1 for a single handoff-only IRQ100 boot (280-byte limit; not together with b33=0). No new boot-time policy flag.
+
+Use the paired tools/s9-rev15371-auto.ps1, not an old host script. After build succeeds, backup and flash once. Fixed brightness, wallpaper, similar starting temperatures. For radio-off trials disable Wi-Fi, Bluetooth and Location Services in Settings. The host verifies Wi-Fi OFF, not the other two settings. Close PuTTY.
+
+If i37=1 was included, first capture and restore boot IRQ:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\s9-rev15371-auto.ps1 -Port COM125 -CoolQualification -BootIrqEvidence
+```
+Requires terminal activation evidence and confirmed polling restore. Do not continue if restore unconfirmed.
+
+Poster wake A/B/A (same boot, three stock-clock optical-reviewed cycles, cache only B, 30s post-wake window):
+```powershell
+powershell -ExecutionPolicy Bypass -File .\s9-rev15371-auto.ps1 -Port COM125 -PosterCacheSeconds 120 -NoDispPilot -VisualReview -MaxCycles 3 -OffSeconds 30 -PostWakeSeconds 30
+```
+Review Y/N/U when prompted. Cache hit evidence means avoided native pipeline creation, not total heat savings. No global display-link pause, direct FBO or disk shader cache.
+
+Expanded APFS and optional independent GPU/adaptive stages:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\s9-rev15371-auto.ps1 -Port COM125 -CoolQualification -ExpandedApfs -ApfsUseSeconds 300 -GpuAwakeSeconds 60 -AdaptiveSeconds 120 -CoolWaitSeconds 120
+```
+Each stage restores before next; skip on insufficient headroom. GPU: swipe once only on physical OFF prompt, observe display. New APFS slots 2/3 must have normal hits to claim expanded use, even if old roots qualify.
+
+DISP ordered isolated ladder; optical review mandatory:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\s9-rev15371-auto.ps1 -Port COM125 -DispLadder -VisualReview -MaxCycles 12 -OffSeconds 120
+```
+Stop once all ordered pulses and holds are reviewed and transport clean; no sustained/composite approval.
+
+Wi-Fi last, with radio ON and stably linked:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\s9-rev15371-auto.ps1 -Port COM125 -WifiReuseSeconds 120 -ExpectedWifiLink 1 -NoDispPilot -VisualReview -MaxCycles 3 -OffSeconds 90
+```
+A/B/A only, B bounded reuse. No inflight merge or old history replay; pending-only and no strict match are not RF avoided. Do not force extra scans to produce a hit. Same link epoch and exact rollback required.
+
+No automatic repeat after unknown ACK, visual failure, unsafe thermal, transport fault or unconfirmed restore. Preserve each report directory. Do not rerun scratch/write or 832 just to get a pass. Optional stages can be omitted; no new flash needed to switch candidates. If incomplete, retain logs and review before retry. Native build/hardware/power still require validation; source contracts and PowerShell mocks are not device results.
