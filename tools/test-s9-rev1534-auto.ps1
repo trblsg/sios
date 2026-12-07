@@ -816,7 +816,8 @@ $script:floorCalls=@();$script:floorTest='abort'
 function Invoke-FloorPulse([int]$Mode,[string]$Dir,[bool]$AllowRetry=$false){
     $script:floorCalls+=@("$Mode/$AllowRetry")
     $pass=$script:floorTest -eq 'pass' -or ($script:floorTest -eq 'recover' -and $AllowRetry) -or ($script:floorTest -eq 'recover' -and $Mode -eq 2)
-    return @{status=$(if($pass){'OBSERVED_QUIET_PULSE'}else{'NOT_QUALIFIED_RESTORED'});retry=(!$pass -and $script:floorTest -ne 'unsafe')}
+    if($script:floorTest -eq 'skipThird' -and $script:floorCalls.Count -eq 3){return @{status='NOT_EXERCISED_ADMISSION';retry=$false;issued=$false;skipReason='LIVE_GATE=16 REFS=1'}}
+    return @{status=$(if($pass){'OBSERVED_QUIET_PULSE'}else{'NOT_QUALIFIED_RESTORED'});retry=(!$pass -and $script:floorTest -ne 'unsafe');issued=$true;skipReason=''}
 }
 $script:testFloorDir=Join-Path ([IO.Path]::GetTempPath()) ('p1534-floor-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory $script:testFloorDir|Out-Null
@@ -829,6 +830,12 @@ try{
     Assert-Value $f.status 'OBSERVED_BOTH_QUIET_PULSES' 'both observed not power'
     $script:floorCalls=@();$script:floorTest='unsafe';$f=Invoke-AwakeFloor $script:testFloorDir
     Assert-Value ($script:floorCalls -join ',') '1/False' 'no unsafe retry'
+    $script:floorCalls=@();$script:floorTest='skipThird';$f=Invoke-AwakeFloor $script:testFloorDir
+    Assert-Value $f.floor949.attempts 2 'third not issued must not count'
+    Assert-Value $f.floor949.admissionChecks 3 'three checks'
+    Assert-Value $f.floor949.status 'NOT_QUALIFIED_RESTORED' 'preserve last actual terminal'
+    Assert-Value $f.floor949.last.skipReason 'LIVE_GATE=16 REFS=1' 'explicit skip reason'
+    Assert-Value $f.floor832.status 'NOT_EXERCISED_949_PREREQUISITE' 'no 832 after skipped retry'
 }finally{[IO.Directory]::Delete($script:testFloorDir,$true)}
 $r=Parse-Fields 'version=1 on=0 linked=0 epoch=3 req0=0 req1=0 start0=0 start1=0'
 Assert-RadioOffStable $r $r

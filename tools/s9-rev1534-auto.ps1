@@ -824,11 +824,12 @@ function Get-CoolAdmission {
     # Read-only polling, fixed total wait budget per awake session.
     # A cool sample is never an excuse to bypass the kernel claim guard.
     $budget=if($null -eq $script:coolRemainingMs){1000*$CoolWaitSeconds}else{$script:coolRemainingMs}
-    $clock=[Diagnostics.Stopwatch]::StartNew();$rows=@();$previous=$null;$ok=$false
+    $clock=[Diagnostics.Stopwatch]::StartNew();$rows=@();$previous=$null;$ok=$false;$nextNote=0
     do{
         Assert-ScreenOn (Read-Field 'p9_panel_stats')
         $sample=Parse-Fields (Read-Field 'p1530_temperature')
         $rows+=@($sample)
+        if(($CoolQualification -or $ApfsUseSeconds) -and $clock.ElapsedMilliseconds -ge $nextNote){Note "Cool admission: BIG=$($sample.big) LITTLE=$($sample.little) GPU=$($sample.gpu) remaining_ms=$([Math]::Max(0,$budget-$clock.ElapsedMilliseconds))";$nextNote=$clock.ElapsedMilliseconds+10000}
         if((Test-WorkHeadroom $sample) -and $previous -and (Test-WorkHeadroom $previous) -and [uint64]$sample.sample -gt [uint64]$previous.sample){$ok=$true;break}
         $previous=$sample
         if($clock.ElapsedMilliseconds -ge $budget -and ($rows.Count -ge 2 -or !(Test-WorkHeadroom $sample))){break}
@@ -1320,29 +1321,43 @@ function Test-FloorRetry($F,$D,$I,[int]$Mode){
 }
 function Invoke-FloorPulse([int]$Mode,[string]$Dir,[bool]$AllowRetry=$false){
     $pre=Get-FloorSnapshot;Assert-FloorIdle $pre.floor
+    # Only a transient native I/O gate may receive a short read-only grace.
+    # Never wait through other guards, and never retry a setter.
+    $grace=[Diagnostics.Stopwatch]::StartNew();$initialSeq=$pre.floor.seq
+    while((([int]$pre.floor.gate -band (-bnot 16)) -eq 0) -and ($pre.floor.refs -ne '0' -or ([int]$pre.floor.gate -band 16)) -and $grace.ElapsedMilliseconds -lt 2000){
+        Pump 200;$pre=Get-FloorSnapshot;Assert-FloorIdle $pre.floor
+        Assert-Value $pre.floor.seq $initialSeq 'admission grace same ticket'
+    }
     $detail=Parse-Fields (Read-Field 'p1534_floor_detail')
     Assert-Fields $detail @{version=1;seq=$pre.floor.seq} 'floor budget identity'
     $radio=if($CoolQualification){Get-RadioOff}else{$null}
-    $report=[ordered]@{mode=$Mode;status='NOT_EXERCISED_ADMISSION';scope='bounded_post_flush_physical_pulse_not_power_ABA';A=$pre;budgetBefore=$detail;retry=$false}
+    $report=[ordered]@{mode=$Mode;status='NOT_EXERCISED_ADMISSION';scope='bounded_post_flush_physical_pulse_not_power_ABA';A=$pre;budgetBefore=$detail;retry=$false;issued=$false;acked=$false;skipReason='';failure=''}
     $seq=[int]$pre.floor.seq+1
     $file=Join-Path $Dir ('floor-'+$Mode+'-seq'+$seq+'.json')
     try{
-        if($Mode -eq 2 -and $pre.floor.pass949 -ne '1'){return $report}
+        if($Mode -eq 2 -and $pre.floor.pass949 -ne '1'){$report.skipReason='949_PREREQUISITE';return $report}
         $attempts=if($Mode -eq 1){[int]$detail.attempts949}else{[int]$detail.attempts832}
-        if($attempts -ge 3){return $report}
+        if($attempts -ge 3){$report.skipReason='KERNEL_ATTEMPT_BUDGET_EXHAUSTED';return $report}
+        if(([int]$pre.floor.gate -band (-bnot 16)) -ne 0 -or $pre.floor.refs -ne '0' -or ([int]$pre.floor.gate -band 16)){$report.skipReason="LIVE_GATE=$($pre.floor.gate) REFS=$($pre.floor.refs)";return $report}
         if([int]$pre.floor.used -band (1 -shl $Mode)){
-            if(!$AllowRetry){return $report}
+            if(!$AllowRetry){$report.skipReason='USED_IN_PRIOR_INVOCATION';return $report}
             $io=Parse-Fields (Read-Field 'p1534_floor_io')
-            if(!(Test-FloorRetry $pre.floor $detail $io $Mode)){return $report}
+            if(!(Test-FloorRetry $pre.floor $detail $io $Mode)){$report.skipReason='RETRY_WITNESS_NO_LONGER_VALID';return $report}
         }
         # No host commands during the possible low interval. Pump only drains
         # serial and checks existing thermal-stop lines; kernel owns timeout.
-        if(([int]$pre.floor.gate -band (-bnot 16)) -ne 0 -or $pre.floor.refs -ne '0'){return $report}
+        $report.issued=$true
+        $report.status='REQUEST_UNRESOLVED'
+        $report|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $file -Encoding UTF8
         Set-Once 'p1533_floor_ctl' $Mode
+        $report.acked=$true
+        $report.status='ACK_AWAITING_TERMINAL'
+        $report|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $file -Encoding UTF8
+        Note "Floor mode=$Mode seq=$seq accepted; quiet serial drain (no device commands)"
         Pump 14000
         $f=Parse-Fields (Read-Field 'p1533_floor_stats')
         $report.terminal=$f
-        $report.status=Get-FloorTerminal $f $Mode $seq
+        $terminalStatus=Get-FloorTerminal $f $Mode $seq
         $report.Aafter=Get-FloorSnapshot
         Assert-FloorIdle $report.Aafter.floor
         Assert-Fields $report.Aafter.floor @{seq=$seq;mode=$Mode;state=$f.state} 'floor terminal unchanged'
@@ -1358,25 +1373,43 @@ function Invoke-FloorPulse([int]$Mode,[string]$Dir,[bool]$AllowRetry=$false){
         if($f.stock_mhz -ne '0'){
             if([uint64]$report.detail.flush -eq 0 -or [uint64]$report.detail.begin -lt [uint64]$report.detail.flush -or [uint64]$report.detail.restore -lt [uint64]$report.detail.begin){throw 'Missing post-flush/restore timestamps'}
         }
-        if($report.status -eq 'OBSERVED_QUIET_PULSE'){
+        if($terminalStatus -eq 'OBSERVED_QUIET_PULSE'){
             Assert-Fields $report.detail @{io_ready=0;retry=0} 'quiet pulse no I/O'
             if([uint64]$report.detail.ack_low_us -eq 0){throw 'Missing acknowledged low residency'}
         }
         if($CoolQualification){$report.radioBefore=$radio;$report.radioAfter=Get-RadioOff;Assert-RadioOffStable $radio $report.radioAfter}
         $report.retry=Test-FloorRetry $f $report.detail $report.io $Mode
+        $report.status=$terminalStatus
+        Note "Floor mode=$Mode seq=$seq status=$terminalStatus reason=$($f.reason) samples=$($f.samples) restore=$($f.restore_mhz)MHz io_pid=$($report.io.pid) io_op=$($report.io.op) ack_low_us=$($report.detail.ack_low_us) abort_restore_us=$($report.detail.abort_restore_us)"
         return $report
-    }finally{$report|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $file -Encoding UTF8}
+    }catch{
+        $report.status='INCOMPLETE_UNCERTAIN';$report.retry=$false;$report.failure=$_.Exception.Message
+        throw
+    }finally{
+        if($report.skipReason){Note "Floor mode=$Mode NOT ISSUED: $($report.skipReason)"}
+        $report|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $file -Encoding UTF8
+    }
 }
 function Invoke-FloorSeries([int]$Mode,[string]$Dir){
-    $rows=@()
-    for($i=0;$i -lt 3;$i++){
-        $r=Invoke-FloorPulse $Mode $Dir ($i -gt 0);$rows+=@($r)
-        if(!$r.retry -or $r.status -ne 'NOT_QUALIFIED_RESTORED' -or $i -eq 2){break}
-        Note "Clean I/O abort restored; bounded retry $($i+2)/3, wait for next successful stock flush"
+    $rows=@();$issued=0;$lastIssued=$null;$r=$null
+    $file=Join-Path $Dir ('floor-'+$Mode+'.json')
+    try{
+        for($i=0;$i -lt 3;$i++){
+            Note "Floor mode=$Mode admission check $($i+1)/3"
+            $r=Invoke-FloorPulse $Mode $Dir ($i -gt 0);$rows+=@($r)
+            if($r.issued){$issued++;$lastIssued=$r}
+            if(!$r.retry -or $r.status -ne 'NOT_QUALIFIED_RESTORED' -or $i -eq 2){break}
+            Note "Clean I/O abort restored; checking eligibility for retry $($i+2)/3 (not yet issued)"
+        }
+        $summary=[ordered]@{mode=$Mode;status=$r.status;attempts=$issued;admissionChecks=$rows.Count;last=$r;lastIssued=$lastIssued;history=$rows}
+        if(!$r.issued -and $lastIssued){$summary.status=$lastIssued.status}
+        Note "Floor mode=$Mode finished: $($summary.status), issued=$issued, checks=$($rows.Count), last=$($r.skipReason)"
+        $summary|ConvertTo-Json -Depth 10|Set-Content -LiteralPath $file -Encoding UTF8
+        return $summary
+    }catch{
+        [ordered]@{mode=$Mode;status='INCOMPLETE_UNCERTAIN';completedIssued=$issued;history=$rows;failure=$_.Exception.Message}|ConvertTo-Json -Depth 10|Set-Content -LiteralPath $file -Encoding UTF8
+        throw
     }
-    $r.attempts=$rows.Count
-    $r|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $Dir ('floor-'+$Mode+'.json')) -Encoding UTF8
-    return $r
 }
 function Invoke-AwakeFloor([string]$Dir){
     if($CoolQualification){
@@ -1385,7 +1418,7 @@ function Invoke-AwakeFloor([string]$Dir){
         if(!$admission.ready){return @{status='NOT_EXERCISED_HEADROOM';admission=$admission;radio=$r}}
     }
     $a=Invoke-FloorSeries 1 $Dir
-    $b=if($a.status -eq 'OBSERVED_QUIET_PULSE'){Invoke-FloorSeries 2 $Dir}else{@{status='NOT_EXERCISED_949_PREREQUISITE'}}
+    $b=if($a.status -eq 'OBSERVED_QUIET_PULSE'){Invoke-FloorSeries 2 $Dir}else{Note 'LITTLE832 skipped: 949 not qualified';@{status='NOT_EXERCISED_949_PREREQUISITE'}}
     return [ordered]@{status=$(if($a.status -eq 'OBSERVED_QUIET_PULSE' -and $b.status -eq 'OBSERVED_QUIET_PULSE'){'OBSERVED_BOTH_QUIET_PULSES'}else{'INCOMPLETE_QUIET_PULSE'});floor949=$a;floor832=$b}
 }
 function Invoke-ApfsUse([string]$Dir,[int]$Seconds){
@@ -1393,10 +1426,13 @@ function Invoke-ApfsUse([string]$Dir,[int]$Seconds){
     Assert-Value (Read-Field 'p1523_apfs_cursor') 0 'APFS lease starts stock'
     $work=Parse-Fields (Read-Field 'p1530_work_stats')
     if($work.state -in @('1','2','4')){throw 'Unresolved or failed worker; no APFS lease'}
+    Note 'APFS: checking thermal headroom (read-only)'
     $admission=Get-CoolAdmission
-    if(!$admission.ready){return @{status='NOT_EXERCISED_HEADROOM';admission=$admission;rollback='STOCK_UNCHANGED'}}
-    $r=[ordered]@{status='incomplete';scope='bounded_normal_use_fixed_current_vnode_roots_not_repeat_userland_ABA';seconds=$Seconds;qualified=@()}
+    if(!$admission.ready){Note 'APFS: skipped, insufficient fresh thermal headroom';return @{status='NOT_EXERCISED_HEADROOM';admission=$admission;rollback='STOCK_UNCHANGED'}}
+    $r=[ordered]@{status='incomplete';scope='bounded_normal_use_fixed_current_vnode_roots_not_repeat_userland_ABA';seconds=$Seconds;qualified=@();admission=$admission;rollback='NOT_CONFIRMED'}
     $before=Parse-Fields (Read-Field 'p1529_apfs_stats');$r.before=$before
+    $file=Join-Path $Dir 'apfs-use.json'
+    $r|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $file -Encoding UTF8
     Set-Once 'p1534_apfs_lease' $Seconds
     try{
         $lease=Parse-Fields (Read-Field 'p1534_apfs_lease_stats')
@@ -1405,6 +1441,7 @@ function Invoke-ApfsUse([string]$Dir,[int]$Seconds){
         $r.lease=$lease
         foreach($i in 0..1){
             if(!(Test-WorkHeadroom (Parse-Fields (Read-Field 'p1530_temperature')))){break}
+            Note "APFS: qualify fixed root slot=$i (single read, 30s bound)"
             $q=Parse-Fields (Read-Field ('p1529_apfs_qual'+$i) 1 30000)
             Assert-Fields $q @{version=1;slot=$i;streams=2;legs=3;gen=$lease.gen} 'same-boot fixed root qualification'
             $r.qualified+=@($q)
@@ -1417,8 +1454,9 @@ function Invoke-ApfsUse([string]$Dir,[int]$Seconds){
         $live=Parse-Fields (Read-Field 'p1534_apfs_lease_stats')
         Assert-Fields $live @{mode=3;slots=3;active=1;gen=$lease.gen;deadline=$lease.deadline} 'bounded current-generation authority'
         $r.active=$live
+        $r|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $file -Encoding UTF8
         $hits=Parse-Fields (Read-Field 'p1529_apfs_stats')
-        $clock=[Diagnostics.Stopwatch]::StartNew();$rows=@()
+        $clock=[Diagnostics.Stopwatch]::StartNew();$rows=@();$nextNote=0
         Note "APFS fixed-root lease active; normal Home use permitted, no storage benchmark"
         # Deadline is kernel-owned; host stops early on heat and never renews.
         do{
@@ -1427,6 +1465,7 @@ function Invoke-ApfsUse([string]$Dir,[int]$Seconds){
             $l=Parse-Fields (Read-Field 'p1534_apfs_lease_stats')
             Assert-Fields $l @{mode=3;gen=$lease.gen;deadline=$lease.deadline} 'lease unchanged'
             $rows+=@{temp=$t;lease=$l}
+            if($clock.ElapsedMilliseconds -ge $nextNote){Note "APFS: remaining_ms=$($l.remaining_ms) BIG=$($t.big) LITTLE=$($t.little) GPU=$($t.gpu)";$nextNote=$clock.ElapsedMilliseconds+10000}
             if(!(Test-WorkHeadroom $t) -or $l.active -ne '1'){break}
         }while($clock.ElapsedMilliseconds -lt (1000*$Seconds) -and $rows.Count -lt 151)
         $r.observations=$rows;$r.elapsedMs=$clock.ElapsedMilliseconds
@@ -1439,12 +1478,16 @@ function Invoke-ApfsUse([string]$Dir,[int]$Seconds){
     }finally{
         # If transport or probe is uncertain the kernel deadline still denies
         # subsequent reuse; do not claim immediate physical cleanup.
-        Restore-AwakeCandidate 'p1523_apfs_cursor'
-        $end=Parse-Fields (Read-Field 'p1534_apfs_lease_stats')
-        Assert-Fields $end @{mode=0;slots=0;active=0;deadline=0} 'lease rollback'
-        if([uint64]$end.gen -le [uint64]$before.gen){throw 'APFS lease generation did not invalidate'}
-        $r.rollback='READBACK_CONFIRMED'
-        $r|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $Dir 'apfs-use.json') -Encoding UTF8
+        try{
+            Note 'APFS: restoring stock mode'
+            Restore-AwakeCandidate 'p1523_apfs_cursor'
+            $end=Parse-Fields (Read-Field 'p1534_apfs_lease_stats')
+            Assert-Fields $end @{mode=0;slots=0;active=0;deadline=0} 'lease rollback'
+            if([uint64]$end.gen -le [uint64]$before.gen){throw 'APFS lease generation did not invalidate'}
+            $r.rollback='READBACK_CONFIRMED'
+            Note "APFS: $($r.status), stock restore confirmed"
+        }catch{$r.rollback='NOT_CONFIRMED';$r.rollbackError=$_.Exception.Message;throw}
+        finally{$r|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $file -Encoding UTF8}
     }
 }
 function Get-P1532Witness([string]$Dir,[string]$Tag){
@@ -1487,7 +1530,8 @@ function Invoke-EarlyAwake([string]$Root,[bool]$Irq,[bool]$Scratch){
         Assert-FloorIdle (Parse-Fields (Read-Field 'p1533_floor_stats'))
         if($CoolQualification){$report.radioBefore=Get-RadioOff}
         $report.witnessBefore=Get-P1532Witness $dir 'before'
-        if($IncludeAwakeFloor){$report.floor=Invoke-AwakeFloor $dir}
+        if($IncludeAwakeFloor){Note 'Awake: floor qualification';$report.floor=Invoke-AwakeFloor $dir;Note "Awake: floor result $($report.floor.status)"}
+        $report|ConvertTo-Json -Depth 12|Set-Content -LiteralPath (Join-Path $dir 'awake-summary.json') -Encoding UTF8
         Assert-FloorIdle (Parse-Fields (Read-Field 'p1533_floor_stats'))
         $report.apfs=if($ApfsUseSeconds){Invoke-ApfsUse $dir $ApfsUseSeconds}elseif($SkipAwakeApfs -or $FloorOnly){[ordered]@{status='NOT_REQUESTED';rollback='STOCK_UNCHANGED'}}else{Invoke-EarlyApfs $dir}
         $report|ConvertTo-Json -Depth 10|Set-Content -LiteralPath (Join-Path $dir 'awake-summary.json') -Encoding UTF8
@@ -2300,8 +2344,11 @@ if($SkipAwakeApfs -and (!$AwakeOnly -or !$IncludeIrq)){throw 'SkipAwakeApfs requ
 if($AwakeOnly){
     if($Integrated -or $ResumeStock -or $DispLadder -or $UsbMeter -or $VisualReview -or $ManualPower -or $VarCoord -or $Cooldown -or $WorkerOnly -or $StockHoldSeconds -or $ApfsCursor -or $UfsIrqSpin -or $GlExact -or $GlTimingStride -ne 1 -or $UfsQuietMs -ne 1500 -or $IncludeWorkerControls -or $Profile -ne 'Rev152'){throw 'AwakeOnly owns its fixed APFS/IRQ profiles'}
     New-Item -ItemType Directory -Path $OutDir -Force|Out-Null
+    Write-Host "REPORT DIRECTORY: $OutDir"
     $awake=Invoke-EarlyAwake $OutDir ([bool]$IncludeIrq) ([bool]$IncludeScratch)
     Save-IntegratedCheckpoint @() $OutDir $awake
+    Write-Host "AWAKE RESULT: $($awake.status) floor=$($awake.floor.status) apfs=$($awake.apfs.status)"
+    Write-Host "REPORT DIRECTORY: $OutDir"
     if($awake.status -ne 'safe_complete'){exit 1}
     if($IncludeAwakeFloor -and $awake.floor.status -ne 'OBSERVED_BOTH_QUIET_PULSES'){exit 2}
     if($ApfsUseSeconds -and $awake.apfs.status -notin @('OBSERVED_LEASE_NORMAL_HITS','LEASE_QUALIFIED_NO_NORMAL_HITS')){exit 2}
