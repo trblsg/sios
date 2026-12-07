@@ -10,6 +10,8 @@ powershell -ExecutionPolicy Bypass -File .\s9-rev15371-auto.ps1 -Port COM125 -Co
 ```
 Requires terminal activation evidence and confirmed polling restore. Do not continue if restore unconfirmed.
 
+USB ABI hotfix: kernel 51cd4dc81ddd560df5eb401f5ad2866ea38bd241 fixes nine missing CTLFLAG_KERN declarations for host-facing candidates and boot witnesses. The prior 8a440a8 firmware refuses these via USB with EPERM; script replacement alone cannot fix that. If already booted on the prior firmware, use PuTTY after the script exits: read `sysctl kern.hakios.p1522_ufs_irq` and `sysctl kern.hakios.p1522_ufs_irq_stats`. Only if mode is 100 and attached=1, request `sysctl kern.hakios.p1522_ufs_irq=0` once and confirm mode 0, spin_us=0, attached=0. On refusal/uncertain ACK stop, no repeated writes. Mode 0 by itself does not prove a pending boot attempt is terminal. Preserve old logs; do not label this a complete boot-IRQ qualification. Build the corrected pinned kernel before continuing candidate tests. Worker-only flush/scratch claim sysctls remain non-KERN.
+
 Poster wake A/B/A (same boot, three stock-clock optical-reviewed cycles, cache only B, 30s post-wake window):
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\s9-rev15371-auto.ps1 -Port COM125 -PosterCacheSeconds 120 -NoDispPilot -VisualReview -MaxCycles 3 -OffSeconds 30 -PostWakeSeconds 30

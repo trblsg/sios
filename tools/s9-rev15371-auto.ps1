@@ -1935,9 +1935,17 @@ function Invoke-EarlyAwake([string]$Root,[bool]$Irq,[bool]$Scratch){
         if($ExpectedPrior -ge 0){Assert-Value $report.prior $ExpectedPrior 'awake expected prior'}
         foreach($node in @('p1523_apfs_cursor','p1529_var_coord','p1525_cooldown')){Assert-Value (Read-Field $node) 0 'awake stock'}
         if($BootIrqEvidence){
-            $report.bootIrq=Parse-Fields (Read-Field 'p1537_irq_boot_stats')
-            Assert-Fields $report.bootIrq @{version=1;requested=1} 'boot IRQ opt-in'
+            # Capture actual mode even when the boot metadata is not USB-readable.
             $report.bootIrqCurrent=Read-Field 'p1522_ufs_irq'
+            try{$report.bootIrq=Parse-Fields (Read-Field 'p1537_irq_boot_stats')}
+            catch{
+                if($_.Exception.Message -match '^p1537_irq_boot_stats refused: EPERM'){
+                    $report.bootIrqStatus='USB_ABI_REFUSED'
+                    throw "Boot IRQ metadata lacks USB access (EPERM); current IRQ spin=$($report.bootIrqCurrent). No candidate writes. Use corrected kernel; verify polling restore before further trials."
+                }
+                throw
+            }
+            Assert-Fields $report.bootIrq @{version=1;requested=1} 'boot IRQ opt-in'
             $report.bootIrqEvidence=Snapshot @('p15371_irq_boot_window','p1537_irq_boot_stats','p1522_ufs_irq_stats','p1521_ufs_cpu_stats','p1521_startup_trace','p1231_ufs_stats','p1528_ufs_wait0','p1528_ufs_wait2') (Join-Path $dir 'boot-irq.txt')
             if($report.bootIrq.state -eq '2'){Assert-Value $report.bootIrqCurrent 100 'boot IRQ readback';Set-Once 'p1522_ufs_irq' 0}
             elseif($report.bootIrq.state -ne '3'){throw 'Boot IRQ attempt not terminal; no candidate writes'}
