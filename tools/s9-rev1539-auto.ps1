@@ -182,13 +182,25 @@ function Set-Once([string]$Name,[int]$Value,[int]$TimeoutMs=3000){
     Note "SET $Name=$Value (one attempt)"
     $script:sp.Write("sysctl kern.hakios.$Name=$Value"+[char]10)
     $buf='';$clock=[Diagnostics.Stopwatch]::StartNew()
-    $queued=$false;$progress=0
+    $queued=$false;$progress=0;$lastProgressMs=$null;$maxGapMs=0;$progressTail=''
     do{
-        $buf+=Read-Chunk;Assert-Thermal
+        $chunk=Read-Chunk;$buf+=$chunk;Assert-Thermal
         if($Name -eq 'p1522_disp_hold'){
             if(!$queued -and $buf -match ('usb: p1522 hold worker queued value='+$Value+';')){$queued=$true;Note 'Hold worker accepted; completion still required'}
-            $n=[regex]::Matches($buf,('usb: p1523 hold worker running value='+$Value+';')).Count
-            if($n -gt $progress){$progress=$n;Note 'Hold worker transport heartbeat (not clock proof)'}
+            # Count complete heartbeat lines independently of the sliding ACK buffer.
+            $progressTail+=$chunk
+            $lastLf=$progressTail.LastIndexOf([char]10)
+            if($lastLf -ge 0){
+                $complete=$progressTail.Substring(0,$lastLf+1);$progressTail=$progressTail.Substring($lastLf+1)
+                $n=[regex]::Matches($complete,('usb: p1523 hold worker running value='+$Value+';')).Count
+                if($n){
+                    $now=$clock.ElapsedMilliseconds
+                    if($null -ne $lastProgressMs){$maxGapMs=[Math]::Max($maxGapMs,$now-$lastProgressMs)}
+                    $lastProgressMs=$now;$progress+=$n
+                    Note "Hold worker transport heartbeat (not clock proof) count=$progress elapsed_ms=$now max_gap_ms=$maxGapMs"
+                }
+            }
+            if($progressTail.Length -gt 4096){$progressTail=$progressTail.Substring($progressTail.Length-4096)}
         }
         $r=Get-Reply $buf $Name ([string]$Value)
         if($r){
@@ -198,6 +210,10 @@ function Set-Once([string]$Name,[int]$Value,[int]$TimeoutMs=3000){
         if($buf.Length -gt 65536){$buf=$buf.Substring($buf.Length-8192)}
         Start-Sleep -Milliseconds 30
     }while($clock.ElapsedMilliseconds -lt $TimeoutMs)
+    if($Name -eq 'p1522_disp_hold'){
+        $gap=if($null -eq $lastProgressMs){$clock.ElapsedMilliseconds}else{$clock.ElapsedMilliseconds-$lastProgressMs}
+        Note "Hold worker timeout evidence queued=$queued last_heartbeat_ms=$lastProgressMs silence_ms=$gap elapsed_ms=$($clock.ElapsedMilliseconds); rollback UNKNOWN; no further commands"
+    }
     if($Name -in @('p15371_poster','p15371_wifi_reuse','p15371_apfs_lease','p1539_gpu_lease')){throw "UNCERTAIN $Name=${Value}: ACK missing; do not resend. Bounded lease expires automatically if accepted; restoration not confirmed. Reboot before another test."}
     throw "UNCERTAIN $Name=${Value}: ACK missing; do not resend or press Power. Arm expires after 30s; reboot before another test."
 }
@@ -372,9 +388,25 @@ function Select-DispHold($Pulse,$Hold,[int]$Stage,[bool]$Skip,[int]$Seconds){
     $idx=[array]::IndexOf(@(0,1,3,7,15,31),[int]$q)
     $cmd=@(200005,200020,200060,134005,134020,134060)[$idx]
     $stock=Get-FieldNumber $h 'stock_control'
-    if(($cmd%100 -eq 20 -and !($stock -band 1)) -or ($cmd%100 -eq 60 -and !($stock -band 2))){return 0}
+    $worker=Get-FieldNumber $h 'worker_control'
+    if(($cmd%100 -eq 20 -and (!( $stock -band 1) -or !($worker -band 1))) -or ($cmd%100 -eq 60 -and (!( $stock -band 2) -or !($worker -band 2)))){return 0}
     if($Seconds -lt ($cmd%100)+20){return 0}
     return $cmd
+}
+function Select-DispControl($Hold,[int]$Seconds){
+    $h=Parse-Fields $Hold
+    Assert-Fields $h @{fault=0;active=0;pending_ms=0;composite=0} 'control selection idle'
+    $q=Get-FieldNumber $h 'qual';$stock=Get-FieldNumber $h 'stock_control';$worker=Get-FieldNumber $h 'worker_control'
+    if($q -notin @(0,1,3,7,15,31,63)){throw 'Noncontiguous DISP hold ladder'}
+    if($q -in @(0,63)){return 0}
+    $idx=[array]::IndexOf(@(0,1,3,7,15,31),[int]$q)
+    $duration=@(5,20,60,5,20,60)[$idx]
+    if($duration -eq 5 -or $Seconds -lt $duration+20){return 0}
+    # Transport-only control first, stock clock second. One operation per cycle.
+    if(!($worker -band 1)){return 410020}
+    if(!($stock -band 1)){return 400020}
+    if($duration -eq 60){if(!($worker -band 2)){return 410060};if(!($stock -band 2)){return 400060}}
+    return 0
 }
 function Wait-DispReady($Clock,[int]$Seconds,[string]$Dir,[int]$HoldSeconds=0,[switch]$Worker){
     $reserve=15+$HoldSeconds+$(if($HoldSeconds){3}else{0})
@@ -1961,6 +1993,42 @@ function Test-GpuLeaseTerminal($S,[int]$Seconds){
     if([int]$S.limit -ne $limit -or $S.forced -notin @('0','1') -or [int]$S.jobs -lt 2 -or [int]$S.gates -gt $limit -or [int]$S.gates -ne ([int]$S.jobs+[int]$S.forced)){return $false}
     return [uint64]$S.elapsed_ms -ge 1000*$Seconds -and [uint64]$S.elapsed_ms -le 1000*$Seconds+15000 -and [uint64]$S.off_ms -gt 0 -and [uint64]$S.off_ms -le [uint64]$S.elapsed_ms
 }
+# P1540 host hotfix: the retained P1537 ABI reports only the latest publication
+# race. Certify at most ONE observed empty-snapshot race, never waive errors.
+function Get-GpuLeaseTransportEvidence($Before,$After,$AcpmA,$AcpmZ,$Verify,$AcpmVerify){
+    foreach($s in @($Before,$After,$Verify)){
+        Assert-Fields $s.transport @{version=1;uncertain=0} 'GPU lease transport'
+        Assert-Fields $s.timeout @{version=1;uncertain=0} 'GPU lease timeout'
+        foreach($k in @('mismatch','retry_fail','retry_ok','stale_drained','queue_full')){
+            Assert-Value (Get-FieldNumber $s.transport $k) (Get-FieldNumber $Before.transport $k) "GPU lease hard transport $k"
+        }
+        Assert-Value (Get-FieldNumber $s.timeout 'timeouts') (Get-FieldNumber $Before.timeout 'timeouts') 'GPU lease timeouts'
+    }
+    $a=Get-FieldNumber $Before.transport 'arrivals_after_snapshot'
+    $z=Get-FieldNumber $After.transport 'arrivals_after_snapshot'
+    $v=Get-FieldNumber $Verify.transport 'arrivals_after_snapshot'
+    $answersA=Get-FieldNumber $Before.transport 'answers';$answersZ=Get-FieldNumber $After.transport 'answers';$answersV=Get-FieldNumber $Verify.transport 'answers'
+    if($z -lt $a -or $v -lt $z -or $answersZ -lt $answersA -or $answersV -lt $answersZ){throw 'ACPM counter regression'}
+    $out=[ordered]@{status='UNPROVEN_RESTORED';delta=($v-$a);answersDelta=($answersV-$answersA);scope='latest_publication_race_not_retirement_trace'}
+    if($v -ne $z){return $out}
+    foreach($row in @($AcpmA,$AcpmZ,$AcpmVerify)){
+        Assert-Fields $row @{version=1;valid=1;scope='observed_not_retired'} 'ACPM queue witness'
+        $len=Get-FieldNumber $row 'len'
+        if($len -lt 2 -or (Get-FieldNumber $row 'live_front') -ge $len -or (Get-FieldNumber $row 'live_rear') -ge $len){throw 'Invalid live ACPM queue index'}
+        if($row.live_front -ne $row.live_rear){return $out}
+    }
+    if((Get-FieldNumber $AcpmA 'arrivals') -ne $a -or (Get-FieldNumber $AcpmZ 'arrivals') -ne $z -or (Get-FieldNumber $AcpmVerify 'arrivals') -ne $v){return $out}
+    if($v -eq $a){$out.status='CLEAN_OBSERVED';return $out}
+    if($v-$a -ne 1 -or $answersZ -le $answersA){return $out}
+    foreach($k in @('seq','rear','front','next','found','head_seq','len')){
+        if((Get-FieldNumber $AcpmZ $k) -ne (Get-FieldNumber $AcpmVerify $k)){return $out}
+    }
+    $seq=Get-FieldNumber $AcpmZ 'seq';$front=Get-FieldNumber $AcpmZ 'front';$len=Get-FieldNumber $AcpmZ 'len'
+    if($seq -lt 1 -or $seq -gt 63 -or $front -ge $len){return $out}
+    if($AcpmZ.found -ne '0' -or (Get-FieldNumber $AcpmZ 'rear') -ne $front -or (Get-FieldNumber $AcpmZ 'next') -ne (($front+1)%$len) -or (Get-FieldNumber $AcpmZ 'head_seq') -ne $seq){return $out}
+    $out.status='SINGLE_MATCHED_PUBLICATION_OBSERVED'
+    return $out
+}
 function Invoke-GpuLeaseLeg([string]$Dir,[string]$Leg,[bool]$Candidate){
     $r=[ordered]@{status='INCOMPLETE_UNCERTAIN';leg=$Leg;candidate=$Candidate;seconds=$GpuLeaseSeconds;gestures=0;observations=@();optical='not_observed_user_assumes_clean'}
     $file=Join-Path $Dir ('gpu-lease-'+$Leg+'.json')
@@ -1978,7 +2046,11 @@ function Invoke-GpuLeaseLeg([string]$Dir,[string]$Leg,[bool]$Candidate){
             if($wait.ElapsedMilliseconds -ge 1000*$CoolWaitSeconds){$r.status='NOT_EXERCISED_QUIET_GUARD';return $r}
             Pump 2000
         }while($true)
-        $r.startTemperature=$t
+        # Re-bracket after readiness wait; do not charge pre-window activity to a leg.
+        $r.before=Get-FloorSnapshot;Assert-FloorIdle $r.before.floor
+        Assert-Value $r.before.floor.cur 1053000 'GPU lease stock LITTLE floor at window start'
+        $r.acpmBefore=Parse-Fields (Read-Field 'p1537_acpm_stats')
+        $r.startTemperature=$r.before.temp
         $r.presentBefore=Parse-Fields (Read-Field 'p127149_present_stats')
         $path=Join-Path $Dir 'serial.log';$offset=(Get-Content -LiteralPath $path -Raw).Length
         if($Candidate){
@@ -2031,14 +2103,21 @@ function Invoke-GpuLeaseLeg([string]$Dir,[string]$Leg,[bool]$Candidate){
         $r.after=Get-FloorSnapshot;Assert-FloorIdle $r.after.floor
         Assert-Value $r.after.floor.seq $r.before.floor.seq 'no new floor ticket'
         Assert-Value $r.after.floor.cur 1053000 'stock floor restored'
-        foreach($k in @('mismatch','arrivals_after_snapshot','retry_fail','stale_drained','queue_full')){Assert-Value $r.after.transport[$k] $r.before.transport[$k] "GPU lease transport $k"}
-        Assert-Value $r.after.timeout.timeouts $r.before.timeout.timeouts 'GPU lease timeouts'
+        $r.acpmAfter=Parse-Fields (Read-Field 'p1537_acpm_stats')
+        Pump 200
+        $r.acpmVerify=Parse-Fields (Read-Field 'p1537_acpm_stats')
+        $r.transportVerify=Get-FloorSnapshot;Assert-FloorIdle $r.transportVerify.floor
+        Assert-Fields $r.transportVerify.floor @{seq=$r.before.floor.seq;cur=1053000} 'GPU lease verified floor'
+        Assert-GpuLeaseStock (Parse-Fields (Read-Field 'p1539_gpu_stats'))
+        $r.transportEvidence=Get-GpuLeaseTransportEvidence $r.before $r.after $r.acpmBefore $r.acpmAfter $r.transportVerify $r.acpmVerify
+        Note "GPU lease transport $($r.transportEvidence.status) arrivals_delta=$($r.transportEvidence.delta)"
         Assert-RadioOffStable $radio (Get-RadioOff)
         $r.presentAfter=Parse-Fields (Read-Field 'p127149_present_stats')
         Assert-Value $r.presentAfter.timeouts $r.presentBefore.timeouts 'present timeout delta'
         if([uint64]$r.presentAfter.gen -lt [uint64]$r.presentBefore.gen){throw 'present generation regression'}
         $r.presentGenDelta=[uint64]$r.presentAfter.gen-[uint64]$r.presentBefore.gen
         $r.presentScope='aggregate_not_exact_first_frame'
+        if($r.transportEvidence.status -eq 'UNPROVEN_RESTORED'){$r.status='TRANSPORT_EVIDENCE_INCOMPLETE_RESTORED';return $r}
         $r.status=if($r.observed_ms -lt (1000*$GpuLeaseSeconds-1000) -or $r.gestures -ne ($GpuLeaseSeconds/60-1)){'TRUNCATED_LEG_RESTORED'}elseif($Candidate){if(Test-GpuLeaseTerminal $g $GpuLeaseSeconds){'OBSERVED_REPEATED_GATES'}else{'NOT_EXERCISED_REPEATED_GATES'}}else{'OBSERVED_STOCK_WINDOW'}
         return $r
     }catch{$r.failure=$_.Exception.Message;throw}
@@ -2048,7 +2127,12 @@ function Invoke-GpuLeaseABA([string]$Dir){
     $r=[ordered]@{status='INCOMPLETE_UNCERTAIN';seconds=$GpuLeaseSeconds;legs=@();scope='matched_gesture_aba_battery_only_no_usb_watts'}
     try{
         foreach($leg in @('A','B','Aafter')){
-            $x=Invoke-GpuLeaseLeg $Dir $leg ($leg -eq 'B');$r.legs+=@($x)
+            try{$x=Invoke-GpuLeaseLeg $Dir $leg ($leg -eq 'B')}catch{
+                $failed=Join-Path $Dir ('gpu-lease-'+$leg+'.json')
+                if(Test-Path -LiteralPath $failed){$r.legs+=@(Get-Content -LiteralPath $failed -Raw|ConvertFrom-Json)}
+                throw
+            }
+            $r.legs+=@($x)
             if($x.status -notin @('OBSERVED_STOCK_WINDOW','OBSERVED_REPEATED_GATES')){$r.status=$x.status;return $r}
         }
         $r.status='OBSERVED_REPEATED_GATES_ABA'
@@ -2416,10 +2500,10 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
         $holdCommand=Select-DispHold $newBefore.p152_disp_stats $holdBefore $stageBefore ([bool]($skipPilot -or $NoDispHold -or $want)) $Seconds
         $holdSeconds=0
         if($holdCommand){$holdSeconds=$holdCommand%100;$want=$holdCommand-$holdSeconds}
-        $controlSeconds=$StockHoldSeconds
+        $controlSeconds=$StockHoldSeconds;$controlWorker=[bool]$WorkerOnly
         if(!$controlSeconds -and $DispLadder -and !$skipPilot -and !$NoDispHold -and !$want -and $stageBefore -ge 5 -and (Get-FieldNumber (Parse-Fields $newBefore.p152_disp_stats) 'qual') -eq 3){
-            $hs=Parse-Fields $holdBefore;$mask=Get-FieldNumber $hs 'stock_control';$hq=Get-FieldNumber $hs 'qual'
-            if($hq -ne 63){if(!($mask -band 1)){$controlSeconds=20}elseif(!($mask -band 2)){$controlSeconds=60}}
+            $controlCommand=Select-DispControl $holdBefore $Seconds
+            if($controlCommand){$controlSeconds=$controlCommand%100;$controlWorker=$controlCommand -ge 410000}
         }
         # Recheck all live admission witnesses immediately before consuming
         # rearm. Do not leave a consumed rearm if supplemental reads fail.
@@ -2515,20 +2599,20 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
         }else{$evidence['dispPulseStatus']=if($want){'DEFERRED_TIMEOUT'}else{'SKIPPED'}}
         $evidence['stockHoldStatus']='SKIPPED'
         if($controlSeconds){
-            $controlKey=if($WorkerOnly){'worker_control'}else{'stock_control'}
-            if(!$WorkerOnly -and $stageBefore -lt 5){$evidence['stockHoldStatus']='NOT_EXERCISED_STAGE'}
+            $controlKey=if($controlWorker){'worker_control'}else{'stock_control'}
+            if(!$controlWorker -and $stageBefore -lt 5){$evidence['stockHoldStatus']='NOT_EXERCISED_STAGE'}
             elseif($controlSeconds -eq 60 -and !((Get-FieldNumber (Parse-Fields $holdBefore) $controlKey) -band 1)){$evidence['stockHoldStatus']='NOT_EXERCISED_PREREQUISITE'}
             else{
-                $controlWait=Wait-DispReady $offClock $Seconds $dir $controlSeconds -Worker:$WorkerOnly
+                $controlWait=Wait-DispReady $offClock $Seconds $dir $controlSeconds -Worker:$controlWorker
                 if(!$controlWait.ready){$evidence['stockHoldStatus']='NOT_EXERCISED_THERMAL'}
                 else{
-                    $cmd=$(if($WorkerOnly){410000}else{400000})+$controlSeconds
+                    $cmd=$(if($controlWorker){410000}else{400000})+$controlSeconds
                     $endpointBefore=Parse-Fields (Read-Field 'p1526_control_stats')
                     $hostClock=[Diagnostics.Stopwatch]::StartNew()
                     Set-Once 'p1522_disp_hold' $cmd ($controlSeconds*1000+6000)
                     $hostElapsed=$hostClock.ElapsedMilliseconds
                     $cs=Parse-Fields (Read-Field 'p1526_control_stats')
-                    Assert-ControlEndpoint $endpointBefore $cs $cmd $controlSeconds ([bool]$WorkerOnly)
+                    Assert-ControlEndpoint $endpointBefore $cs $cmd $controlSeconds $controlWorker
                     $cs['host_elapsed_ms']=$hostElapsed
                     Assert-Fields (Parse-Fields (Read-Field 'p127148_auto_stats')) @{owner=0;enabled=0;lease=0;fault=0} 'control owner restored'
                     Assert-Fields (Parse-Fields (Read-Field 'p9_panel_stats')) @{display_requested=0} 'control still OFF'
@@ -2540,7 +2624,7 @@ function Run-Trial([int]$Selector,[string]$PreviousBoot,[int]$Prior,[int]$Second
                     foreach($key in @('attempts','pulses','qual')){Assert-Value $controlDisp[$key] $beforeDisp[$key] "control unchanged $key"}
                     $mask=Get-FieldNumber $controlHold $controlKey
                     if(!($mask -band $(if($controlSeconds -eq 20){1}else{2}))){throw 'Missing stock control kernel bit'}
-                    $evidence['stockHoldStatus']=if($WorkerOnly){'OBSERVED_WORKER_ONLY'}else{'OBSERVED_NO_DVFS'}
+                    $evidence['stockHoldStatus']=if($controlWorker){'OBSERVED_WORKER_ONLY'}else{'OBSERVED_NO_DVFS'}
                     $evidence['stockHoldEvidence']=$cs
                 }
             }

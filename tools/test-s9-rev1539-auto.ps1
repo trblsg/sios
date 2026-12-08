@@ -383,7 +383,7 @@ Fail-Expected {Wait-DispReady $script:fakeClock 110 '.'}
 'PASS actual deferred wait, bounded timeout and early wake stop'
 
 $ps='qual=3 transport_uncertain=0'
-$hs='qual=0 active=0 fault=0 pending_ms=0 composite=0 stock_control=3'
+$hs='qual=0 active=0 fault=0 pending_ms=0 composite=0 stock_control=3 worker_control=3'
 $cmds=@(200005,200020,200060,134005,134020,134060)
 $qs=@(0,1,3,7,15,31)
 for($i=0;$i -lt $qs.Count;$i++){
@@ -985,3 +985,50 @@ $bad=$s.Clone();$bad.stop='3';if(Test-GpuLeaseTerminal $bad 300){throw 'early th
 $bad=$s.Clone();$bad.elapsed_ms='299000';if(Test-GpuLeaseTerminal $bad 300){throw 'short window accepted'}
 $bad=$s.Clone();$bad.mode='3';if(Test-GpuLeaseTerminal $bad 300){throw 'unrestored GPU accepted'}
 'PASS P1539 lease terminal and independent authority'
+
+# P1540 host hotfix: real log pattern and conservative queue witness.
+function New-TransportFixture([int]$arrivals,[int]$answers){
+    return @{transport=@{version='1';uncertain='0';answers="$answers";arrivals_after_snapshot="$arrivals";mismatch='0';retry_fail='0';retry_ok='0';stale_drained='0';queue_full='0'};timeout=@{version='1';uncertain='0';timeouts='0'}}
+}
+$a=New-TransportFixture 0 65
+$z=New-TransportFixture 1 117
+$v=New-TransportFixture 1 118
+$qa=Parse-Fields 'version=1 valid=1 len=15 arrivals=0 live_front=13 live_rear=13 seq=0 rear=0 front=0 next=0 found=0 head_seq=0 scope=observed_not_retired'
+$qz=Parse-Fields 'version=1 valid=1 len=15 arrivals=1 live_front=1 live_rear=1 seq=56 rear=14 front=14 next=0 found=0 head_seq=56 scope=observed_not_retired'
+$qv=$qz.Clone();$qv.live_front='2';$qv.live_rear='2'
+Assert-Value (Get-GpuLeaseTransportEvidence $a $z $qa $qz $v $qv).status 'SINGLE_MATCHED_PUBLICATION_OBSERVED' 'wrap-safe empty snapshot race'
+Assert-Value (Get-GpuLeaseTransportEvidence $a $a $qa $qa $a $qa).status 'CLEAN_OBSERVED' 'unchanged arrivals'
+foreach($key in @('mismatch','retry_fail','retry_ok','stale_drained','queue_full','uncertain')){
+    $bad=New-TransportFixture 1 117;$bad.transport[$key]='1'
+    Fail-Expected {Get-GpuLeaseTransportEvidence $a $bad $qa $qz $v $qv}
+}
+$bad=New-TransportFixture 1 117;$bad.timeout.timeouts='1'
+Fail-Expected {Get-GpuLeaseTransportEvidence $a $bad $qa $qz $v $qv}
+foreach($pair in @(@('head_seq','57'),@('found','1'),@('rear','13'),@('next','1'),@('live_rear','2'),@('arrivals','2'))){
+    $bad=$qz.Clone();$bad[$pair[0]]=$pair[1]
+    Assert-Value (Get-GpuLeaseTransportEvidence $a $z $qa $bad $v $qv).status 'UNPROVEN_RESTORED' "ambiguous $($pair[0])"
+}
+$bad=$qz.Clone();$bad.live_front='15'
+Fail-Expected {Get-GpuLeaseTransportEvidence $a $z $qa $bad $v $qv}
+$z2=New-TransportFixture 2 117;$v2=New-TransportFixture 2 118;$q2=$qz.Clone();$q2.arrivals='2'
+Assert-Value (Get-GpuLeaseTransportEvidence $a $z2 $qa $q2 $v2 $q2).status 'UNPROVEN_RESTORED' 'latest-only ABI cannot prove two events'
+Assert-Value (Get-GpuLeaseTransportEvidence $a $z $qa $qz $v2 $q2).status 'UNPROVEN_RESTORED' 'counter changed after snapshot'
+Assert-Value (Get-GpuLeaseTransportEvidence $a (New-TransportFixture 1 65) $qa $qz $v $qv).status 'UNPROVEN_RESTORED' 'no matching answer'
+'PASS P1540 bounded late-publication classifier and fail-closed hard guards'
+
+$ps='qual=3 transport_uncertain=0'
+$hs='qual=1 active=0 fault=0 pending_ms=0 composite=0 stock_control=1 worker_control=0'
+Assert-Value (Select-DispHold $ps $hs 5 $false 120) 0 'long hold blocked before worker control'
+Assert-Value (Select-DispControl $hs 120) 410020 'worker20 before low hold'
+$hs=$hs.Replace('worker_control=0','worker_control=1')
+Assert-Value (Select-DispHold $ps $hs 5 $false 120) 200020 'both controls present'
+Assert-Value (Select-DispControl $hs 120) 0 'no duplicate control'
+$hs=$hs.Replace('qual=1','qual=3')
+Assert-Value (Select-DispHold $ps $hs 5 $false 120) 0 'long60 blocked'
+Assert-Value (Select-DispControl $hs 120) 410060 'worker60 before stock60'
+$hs=$hs.Replace('worker_control=1','worker_control=3')
+Assert-Value (Select-DispControl $hs 120) 400060 'stock60 follows worker60'
+$hs=$hs.Replace('stock_control=1','stock_control=3')
+Assert-Value (Select-DispHold $ps $hs 5 $false 120) 200060 'both 60s controls present'
+Assert-Value (Select-DispControl $hs 60) 0 'not enough OFF time'
+'PASS P1540 separate worker and stock prerequisites for long DISP holds'
