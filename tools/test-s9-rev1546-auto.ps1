@@ -21,4 +21,10 @@ $g.active='0';$g.mode='2';$g.auto='1';Assert-GpuObserved $g
 $g.fault='1';$caught=$false;try{Assert-GpuObserved $g}catch{$caught=$true};if(!$caught){throw 'GPU fault not stopped'}
 $scriptText=Get-Content (Join-Path $PSScriptRoot 's9-rev1546-auto.ps1') -Raw
 if($scriptText -match 'sysctl kern\.hakios\.[^"\r\n]+=' -or $scriptText -match 'Send-Navigation|Set-Once'){throw 'unexpected device write/navigation'}
+# Initial receive-only settle is required before first thermal command.
+if($scriptText -notmatch '\.Open\(\)\s+Receive-Startup\s+\$script:lastTemp=Read-Temperature'){throw 'missing serial settle'}
+if($scriptText -notmatch '\$timeout=if\(\$first\)\{5000\}else\{2000\}'){throw 'first read deadline'}
+if(([regex]::Matches($scriptText,'\$script:sp\.Write\(')).Count -ne 1){throw 'unexpected extra serial command path'}
+foreach($hint in @('NO_SERIAL_RX','NO_RX_AFTER_REQUEST','RX_WITHOUT_MATCHED_REPLY')){if(!$scriptText.Contains($hint)){throw "missing $hint"}}
 'PASS P1546 read-only smoke, cold/heat/slope guards and active/OFF GPU observation'
+'PASS P1546 startup drain, single request and bounded transport diagnostics'

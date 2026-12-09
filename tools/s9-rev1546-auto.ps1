@@ -51,14 +51,27 @@ function Read-Chunk{
  $t=$script:sp.ReadExisting()
  if($t.Length){
   $script:log.Write($t);$script:tail+=$t
+  $script:report.rxChars+=$t.Length
   if($script:tail -match 'p12714-thermal: critical stop reason=[1-9][0-9]*\b|p127141-thermal:[^\r\n]*\bstop=1\b|(?i)\bpanic\('){throw 'DEVICE_THERMAL_STOP_OR_PANIC'}
   if($script:tail.Length -gt 32768){$script:tail=$script:tail.Substring($script:tail.Length-16384)}
  };return $t
+}
+# Preserve the P1545 receive/drain interval before the first command.
+# Do not use a dummy command, serial flush/discard, or DTR/RTS toggles.
+function Receive-Startup{
+ $c=[Diagnostics.Stopwatch]::StartNew()
+ while($c.ElapsedMilliseconds -lt 500){[void](Read-Chunk);Start-Sleep -Milliseconds 30}
+ $script:report.startupRxChars=$script:report.rxChars
 }
 function Read-Field([string]$Name){
  if($Name -notin $script:ReadKeys){throw "read not allowed: $Name"}
  if($script:clock.ElapsedMilliseconds -ge 1000*($Seconds+10)){throw 'SMOKE_TIME_LIMIT'}
  [void](Read-Chunk)
+ $first=$script:report.readCommands -eq 0
+ $timeout=if($first){5000}else{2000}
+ $rx0=$script:report.rxChars
+ $script:report.lastRequest=@{name=$Name;atMs=$script:clock.ElapsedMilliseconds;timeoutMs=$timeout;rxBefore=$rx0}
+ $script:report.readCommands++
  $script:sp.Write("sysctl kern.hakios.$Name"+[char]10)
  $prefix='usb:[ \t]+(?:sysctl[ \t]+)?kern\.hakios\.'+[regex]::Escape($Name)
  $buf='';$clock=[Diagnostics.Stopwatch]::StartNew()
@@ -67,8 +80,11 @@ function Read-Field([string]$Name){
   $m=[regex]::Match($buf,$prefix+'\s*=\s*([^\r\n]+)[\r\n]');if($m.Success){return $m.Groups[1].Value.Trim()}
   $m=[regex]::Match($buf,$prefix+':\s*([^\r\n]+)[\r\n]');if($m.Success){throw "$Name refused: $($m.Groups[1].Value)"}
   Start-Sleep -Milliseconds 30
- }while($clock.ElapsedMilliseconds -lt 2000 -and $script:clock.ElapsedMilliseconds -lt 1000*($Seconds+10))
- throw "$Name read timeout; no retry"
+ }while($clock.ElapsedMilliseconds -lt $timeout -and $script:clock.ElapsedMilliseconds -lt 1000*($Seconds+10))
+ $script:report.lastRequest.rxDelta=$script:report.rxChars-$rx0
+ $script:report.lastRequest.waitedMs=$clock.ElapsedMilliseconds
+ $script:report.transportHint=if($script:report.rxChars -eq 0){'NO_SERIAL_RX'}elseif($script:report.lastRequest.rxDelta -eq 0){'NO_RX_AFTER_REQUEST'}else{'RX_WITHOUT_MATCHED_REPLY'}
+ throw "$Name read timeout ($($script:report.transportHint)); no retry"
 }
 function Read-Map([string]$Name){return (Parse-Fields (Read-Field $Name))}
 function Read-Temperature($Previous=$null){
@@ -87,12 +103,13 @@ function Read-Checked([string]$Name){
 function Invoke-Smoke{
  New-Item -ItemType Directory -Path $OutDir -Force|Out-Null
  $script:sp=$null;$script:log=$null;$script:tail='';$script:lastTemp=$null
- $script:report=[ordered]@{status='INCOMPLETE';scope='read_only_thermal_smoke_not_qualification_or_watts';temperatures=@();samples=@();before=@{};after=@{};hostWrites=0;navigation=0}
+ $script:report=[ordered]@{status='INCOMPLETE';scope='read_only_thermal_smoke_not_qualification_or_watts';temperatures=@();samples=@();before=@{};after=@{};hostWrites=0;navigation=0;readCommands=0;rxChars=0;startupRxChars=0;lastRequest=$null;transportHint='NOT_CLASSIFIED'}
  $script:clock=[Diagnostics.Stopwatch]::StartNew()
  try{
   $script:log=[IO.StreamWriter]::new((Join-Path $OutDir 'serial.log'),$false,[Text.UTF8Encoding]::new($false));$script:log.AutoFlush=$true
   $script:sp=[IO.Ports.SerialPort]::new($Port,115200,[IO.Ports.Parity]::None,8,[IO.Ports.StopBits]::One)
   $script:sp.Encoding=[Text.Encoding]::UTF8;$script:sp.WriteTimeout=1000;$script:sp.Open()
+  Receive-Startup
   $script:lastTemp=Read-Temperature
   if((Read-Field 'p1546_revision') -ne '1546' -or (Read-Field 'p1546_profile') -ne '1'){throw 'P1546 c46=1 profile not active'}
   $script:report.boot=Read-Field 'p1273_boot_identity'
