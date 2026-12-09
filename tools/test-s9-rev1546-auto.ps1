@@ -27,4 +27,28 @@ if($scriptText -notmatch '\$timeout=if\(\$first\)\{5000\}else\{2000\}'){throw 'f
 if(([regex]::Matches($scriptText,'\$script:sp\.Write\(')).Count -ne 1){throw 'unexpected extra serial command path'}
 foreach($hint in @('NO_SERIAL_RX','NO_RX_AFTER_REQUEST','RX_WITHOUT_MATCHED_REPLY')){if(!$scriptText.Contains($hint)){throw "missing $hint"}}
 'PASS P1546 read-only smoke, cold/heat/slope guards and active/OFF GPU observation'
+# Replay the exact captured 127-character PuTTY buffer with the
+# source-defined usbacm_line_feed semantics (DEL removes a byte).
+function Invoke-LineModel([string]$Initial,[string]$Bytes){
+ $line=$Initial;$commands=@()
+ foreach($ch in $Bytes.ToCharArray()){
+  $b=[int]$ch
+  if($b -eq 10 -or $b -eq 13){if($line.Length){$commands+=@($line);$line=''};continue}
+  if($b -eq 8 -or $b -eq 127){if($line.Length){$line=$line.Substring(0,$line.Length-1)};continue}
+  if($b -ge 32 -and $b -le 126 -and $line.Length -lt 127){$line+=$ch}
+ }
+ return $commands
+}
+$stale=('PuTTY'*26).Substring(0,127)
+$cmd='sysctl kern.hakios.p1530_temperature'
+Check (Invoke-LineModel $stale ($cmd+[char]10)) $stale
+$wire=New-ReadCommand 'p1530_temperature' $true
+Check $wire.Length (128+$cmd.Length+1)
+foreach($pending in @('', 'return', 'sysctl kern.hakios.p1541_floor_auto=183', $stale)){
+ $out=@(Invoke-LineModel $pending $wire)
+ Check $out.Count 1
+ Check $out[0] $cmd
+}
+Check (New-ReadCommand 'p1546_revision' $false) ("sysctl kern.hakios.p1546_revision"+[char]10)
 'PASS P1546 startup drain, single request and bounded transport diagnostics'
+'PASS P1546 saturated 127-byte console recovery: only intended read is submitted'

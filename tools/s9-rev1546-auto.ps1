@@ -63,6 +63,13 @@ function Receive-Startup{
  while($c.ElapsedMilliseconds -lt 500){[void](Read-Chunk);Start-Sleep -Milliseconds 30}
  $script:report.startupRxChars=$script:report.rxChars
 }
+function New-ReadCommand([string]$Name,[bool]$First){
+ # hakios.usb_acm.h: 128-byte line (127 usable), DEL/backspace removes
+ # one pending character; overflow does not prevent editing. Never submit
+ # an unknown buffered command by sending a standalone CR/LF.
+ $prefix=if($First){([string][char]127)*128}else{''}
+ return ($prefix+"sysctl kern.hakios.$Name"+[char]10)
+}
 function Read-Field([string]$Name){
  if($Name -notin $script:ReadKeys){throw "read not allowed: $Name"}
  if($script:clock.ElapsedMilliseconds -ge 1000*($Seconds+10)){throw 'SMOKE_TIME_LIMIT'}
@@ -72,7 +79,8 @@ function Read-Field([string]$Name){
  $rx0=$script:report.rxChars
  $script:report.lastRequest=@{name=$Name;atMs=$script:clock.ElapsedMilliseconds;timeoutMs=$timeout;rxBefore=$rx0}
  $script:report.readCommands++
- $script:sp.Write("sysctl kern.hakios.$Name"+[char]10)
+ $script:report.consoleClearBytes=if($first){128}else{$script:report.consoleClearBytes}
+ $script:sp.Write((New-ReadCommand $Name $first))
  $prefix='usb:[ \t]+(?:sysctl[ \t]+)?kern\.hakios\.'+[regex]::Escape($Name)
  $buf='';$clock=[Diagnostics.Stopwatch]::StartNew()
  do{
@@ -103,7 +111,7 @@ function Read-Checked([string]$Name){
 function Invoke-Smoke{
  New-Item -ItemType Directory -Path $OutDir -Force|Out-Null
  $script:sp=$null;$script:log=$null;$script:tail='';$script:lastTemp=$null
- $script:report=[ordered]@{status='INCOMPLETE';scope='read_only_thermal_smoke_not_qualification_or_watts';temperatures=@();samples=@();before=@{};after=@{};hostWrites=0;navigation=0;readCommands=0;rxChars=0;startupRxChars=0;lastRequest=$null;transportHint='NOT_CLASSIFIED'}
+ $script:report=[ordered]@{status='INCOMPLETE';scope='read_only_thermal_smoke_not_qualification_or_watts';temperatures=@();samples=@();before=@{};after=@{};hostWrites=0;navigation=0;readCommands=0;consoleClearBytes=0;rxChars=0;startupRxChars=0;lastRequest=$null;transportHint='NOT_CLASSIFIED'}
  $script:clock=[Diagnostics.Stopwatch]::StartNew()
  try{
   $script:log=[IO.StreamWriter]::new((Join-Path $OutDir 'serial.log'),$false,[Text.UTF8Encoding]::new($false));$script:log.AutoFlush=$true
