@@ -1,0 +1,10 @@
+# P1549 — Bounded Charger Management / Rev15.2.29
+Installer fix/s9-p1549-installer, kernel s9/p15-2-29-charger-management; exact tools/p1549-kernel.sha. Replace c48=1 with c49=1 (same 280-byte budget). Keep p122=1 p1277=1 p1278=2 p1279=1 panel=1 and existing validated boot arguments. Do not combine c46/c47/c48/w43/i37/max77705_wdt. Rollback c48=1 restores P1548.1 WDT-only path.
+
+No fresh P1548.1 log was available: actual 115106 shows CC00/08, BC82 then BC85 after deliberate replug, 500/450mA inherited. P1549 implements a single worker with independent CDP preview, session/fault lifecycle, WDT, monotonic protective input/charge downshift and one-way temperature/session charge inhibit. No current raise, automatic enable/rearm or AFC, no change to USB reconnect. Full/recharge witness only. Source observer absent/stale allows only prior inherited guarded WDT maintenance; new config writes require fresh matching epoch. A healthy CDP candidate can be 900 even with unresolved Rp, but candidate is not a source grant. Unknown source/SDP or AICL degradation is limited to <=475mA where a safe downward write is possible, other sources <=500mA, charge <=450mA. A protective CHG-off is not automatically reversed; can stop charging for this boot, particularly if watchdog expires. No higher-current rollback transaction qualified. Do not expect 0.88A restored or lower watts.
+
+Optional read-only short smoke when naturally cool, close PuTTY, awake Home, Wi-Fi OFF:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\s9-rev1549-auto.ps1 -Port COM125
+```
+Default 30s, no navigation/device sysctl writes/stress/repeat. Stops on thermal/charger terminal/ambiguous or protective off; retains serial.log and charger-management.json. Report current ceiling, CDP preview, kicks, downs, offs, signed gauge current. If natural use has passed prior expiry (129.7s) verified kicks and healthy state help assess watchdog. No need to keep hot phone powered for test. Unplug if too hot. See kernel docs/s9-p1549.md for policy and state codes. Native CI and device validation remain required.
