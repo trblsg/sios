@@ -1,0 +1,196 @@
+#requires -Version 5.1
+# Rev15.2.28 Charger Lifecycle. Read-only smoke; no navigation, no writes, no waits for cooling.
+[CmdletBinding()]
+param(
+ [ValidatePattern('^COM[0-9]+$')][string]$Port='COM125',
+ [ValidateRange(20,60)][int]$Seconds=30,
+ [string]$OutDir=(Join-Path $PWD ('rev1548-'+(Get-Date -Format yyyyMMdd-HHmmss)))
+)
+$ErrorActionPreference='Stop'
+$script:ReadKeys=@('p1548_revision','p1548_charger_stats','p1547_revision','p1547_profile','p1547_gpu_stats','p1547_shub_stats','p1546_revision','p1546_profile','p1546_policy_stats','p1546_gpu_auto_stats','p1530_temperature','p1273_boot_identity','p9_panel_stats','p1533_wifi_link','p1539_gpu_stats','p1542_gpu_stats','p12714_thermal_stats','p12714_pacing_stats','p152_startup_stats','p1533_floor_stats','p1231_ufs_stats','p1522_ufs_irq','p1522_gl_timing_stride','p12711_hash_policy','p127149_present_stats','p1540_acpm_stats','p127148_pd_stats','p127545_cmu','p127142_charger_stats','p127148_abox_stats','p127148_gpu_stats')
+function Parse-Fields([string]$Value){
+ $h=@{};foreach($m in [regex]::Matches($Value,'(?:^|\s)([a-zA-Z0-9_]+)=([^\s]+)')){
+  $k=$m.Groups[1].Value;if($h.ContainsKey($k)){throw "duplicate field $k"};$h[$k]=$m.Groups[2].Value
+ };return $h
+}
+function Number($Map,[string]$Key){
+ if(!$Map.ContainsKey($Key) -or $Map[$Key] -notmatch '^\d+$'){throw "missing/invalid numeric field $Key"}
+ return [uint64]$Map[$Key]
+}
+function Require($Map,$Expected,[string]$Label){
+ foreach($k in $Expected.Keys){if(!$Map.ContainsKey($k) -or [string]$Map[$k] -cne [string]$Expected[$k]){throw "$Label.$k expected $($Expected[$k]), got $($Map[$k])"}}
+}
+function Get-CoolStop($T,$Previous=$null){
+ foreach($k in @('big','little','gpu','battery','age_ms','valid','state','sample')){[void](Number $T $k)}
+ if($T.valid -ne '1' -or (Number $T 'age_ms') -gt 2000 -or !(Number $T 'sample')){return 'INVALID_OR_STALE_TMU'}
+ if((Number $T 'big') -lt 1000 -or (Number $T 'little') -lt 1000 -or (Number $T 'gpu') -lt 1000 -or !(Number $T 'battery')){return 'INVALID_TEMPERATURE'}
+ if((Number $T 'big') -ge 70000 -or (Number $T 'little') -ge 68000 -or (Number $T 'gpu') -ge 70000 -or (Number $T 'battery') -ge 42 -or (Number $T 'state') -ge 3){return 'THERMAL_LIMIT'}
+ if($Previous -and (Number $T 'sample') -gt (Number $Previous 'sample')){
+  # Device ticks are monotonic; compare the real elapsed sample interval
+  # with a conservative 2C/s guard at the known S9 26MHz counter.
+  $dt=[double]((Number $T 'sample')-(Number $Previous 'sample'))/26000000
+  if($dt -ge 0.5 -and $dt -le 10){
+   foreach($k in @('big','little','gpu')){if(([double]$T[$k]-[double]$Previous[$k])/$dt -ge 2000){return 'RAPID_RISE'}}
+  }
+ }
+ return ''
+}
+function Assert-GpuObserved($G){
+ Require $G @{fault=0;wake_failed=0} 'GPU'
+ foreach($k in @('active','domain','safe','mode','gates','jobs','off_ms')){[void](Number $G $k)}
+ if($G.active -eq '1'){
+  Require $G @{mode=3;auto=0} 'bounded adaptive lease'
+  $limit=Number $G 'limit';if($limit -lt 1 -or $limit -gt 24){throw 'GPU remaining gate limit'}
+  if((Number $G 'gates') -gt $limit -or (Number $G 'jobs') -gt (Number $G 'gates')){throw 'GPU lease budget/identity invalid'}
+ }else{Require $G @{mode=2;auto=1} 'stock gate'}
+ # A powered-off GPU is not a fault; its safe flag must be false.
+ if($G.domain -eq '0' -and $G.safe -ne '0'){throw 'OFF GPU claims safe MMIO'}
+ if($G.domain -eq '1' -and $G.safe -ne '1'){throw 'ON GPU unsafe'}
+}
+function Assert-Charger($C){
+ Require $C @{enabled=1;limit_writes=0} 'guarded charger'
+ foreach($k in @('seq','at','age_ms','valid','cc_valid','temp_valid','state','input_ma','charge_ma','rp_ma','target_input_ma','stable','guard','result','kick_ack','verified','errors')){[void](Number $C $k)}
+ if((Number $C 'seq') -eq 0 -or (Number $C 'seq') % 2 -ne 0 -or (Number $C 'at') -eq 0 -or (Number $C 'age_ms') -gt 35000){throw 'charger snapshot missing/stale'}
+ if((Number $C 'errors') -ne 0 -or (Number $C 'state') -eq 11 -or ((Number $C 'guard') -band 512)){throw 'CHARGER_WDT_OR_LATCHED_FAULT'}
+ if((Number $C 'verified') -gt (Number $C 'kick_ack')){throw 'charger verification exceeds ACK count'}
+ if((Number $C 'target_input_ma') -notin @(0,900)){throw 'invalid input preview'}
+ if($C.target_input_ma -eq '900' -and ($C.rp_ma -notin @('1500','3000') -or $C.stable -ne '3' -or $C.guard -ne '0' -or $C.host -ne '1' -or $C.input_ma -ne '500')){throw 'unqualified input preview'}
+ # Guarded-off/no kick is retained as evidence, not treated as healthy charging.
+}
+function Assert-GpuLifecycle($G){
+ Require $G @{enabled=1;job_fail_boot=0;wake_fail_boot=0} 'automatic lifecycle'
+ foreach($k in @('sessions','closed_ms','closed_gates','closed_off_ms','last_clean','stop','stop_mask','active','madvise_unlocked')){[void](Number $G $k)}
+ if((Number $G 'sessions') -gt 3 -or (Number $G 'closed_gates') -gt 24){throw 'GPU cumulative session/gate budget exceeded'}
+ if((Number $G 'closed_off_ms') -gt (Number $G 'closed_ms')){throw 'GPU off accounting invalid'}
+ if($G.stop -eq '5'){throw 'GPU lifecycle fault'}
+}
+function Read-Chunk{
+ if(!$script:sp -or !$script:sp.IsOpen){throw 'SERIAL_DISCONNECTED'}
+ $t=$script:sp.ReadExisting()
+ if($t.Length){
+  $script:log.Write($t);$script:tail+=$t
+  $script:report.rxChars+=$t.Length
+  if($script:tail -match 'p12714-thermal: critical stop reason=[1-9][0-9]*\b|p127141-thermal:[^\r\n]*\bstop=1\b|(?i)\bpanic\('){throw 'DEVICE_THERMAL_STOP_OR_PANIC'}
+  if($script:tail.Length -gt 32768){$script:tail=$script:tail.Substring($script:tail.Length-16384)}
+ };return $t
+}
+# Preserve the P1545 receive/drain interval before the first command.
+# Do not use a dummy command, serial flush/discard, or DTR/RTS toggles.
+function Receive-Startup{
+ $c=[Diagnostics.Stopwatch]::StartNew()
+ while($c.ElapsedMilliseconds -lt 500){[void](Read-Chunk);Start-Sleep -Milliseconds 30}
+ $script:report.startupRxChars=$script:report.rxChars
+}
+function New-ReadCommand([string]$Name,[bool]$First){
+ # hakios.usb_acm.h: 128-byte line (127 usable), DEL/backspace removes
+ # one pending character; overflow does not prevent editing. Never submit
+ # an unknown buffered command by sending a standalone CR/LF.
+ $prefix=if($First){([string][char]127)*128}else{''}
+ return ($prefix+"sysctl kern.hakios.$Name"+[char]10)
+}
+function Read-Field([string]$Name){
+ if($Name -notin $script:ReadKeys){throw "read not allowed: $Name"}
+ if($script:clock.ElapsedMilliseconds -ge 1000*($Seconds+10)){throw 'SMOKE_TIME_LIMIT'}
+ [void](Read-Chunk)
+ $first=$script:report.readCommands -eq 0
+ $timeout=if($first){5000}else{2000}
+ $rx0=$script:report.rxChars
+ $script:report.lastRequest=@{name=$Name;atMs=$script:clock.ElapsedMilliseconds;timeoutMs=$timeout;rxBefore=$rx0}
+ $script:report.readCommands++
+ $script:report.consoleClearBytes=if($first){128}else{$script:report.consoleClearBytes}
+ $script:sp.Write((New-ReadCommand $Name $first))
+ $prefix='usb:[ \t]+(?:sysctl[ \t]+)?kern\.hakios\.'+[regex]::Escape($Name)
+ $buf='';$clock=[Diagnostics.Stopwatch]::StartNew()
+ do{
+  $buf+=Read-Chunk
+  $m=[regex]::Match($buf,$prefix+'\s*=\s*([^\r\n]+)[\r\n]');if($m.Success){return $m.Groups[1].Value.Trim()}
+  $m=[regex]::Match($buf,$prefix+':\s*([^\r\n]+)[\r\n]');if($m.Success){throw "$Name refused: $($m.Groups[1].Value)"}
+  Start-Sleep -Milliseconds 30
+ }while($clock.ElapsedMilliseconds -lt $timeout -and $script:clock.ElapsedMilliseconds -lt 1000*($Seconds+10))
+ $script:report.lastRequest.rxDelta=$script:report.rxChars-$rx0
+ $script:report.lastRequest.waitedMs=$clock.ElapsedMilliseconds
+ $script:report.transportHint=if($script:report.rxChars -eq 0){'NO_SERIAL_RX'}elseif($script:report.lastRequest.rxDelta -eq 0){'NO_RX_AFTER_REQUEST'}else{'RX_WITHOUT_MATCHED_REPLY'}
+ throw "$Name read timeout ($($script:report.transportHint)); no retry"
+}
+function Read-Map([string]$Name){return (Parse-Fields (Read-Field $Name))}
+function Read-Temperature($Previous=$null){
+ $t=Read-Map 'p1530_temperature'
+ $script:report.temperatures+=@(@{elapsedMs=$script:clock.ElapsedMilliseconds;values=$t})
+ $stop=Get-CoolStop $t $Previous
+ if($stop){throw $stop}
+ return $t
+}
+function Read-Checked([string]$Name){
+ # Every extra snapshot is bracketed by temperature checks. No retries on
+ # serial failure, and no further commands once a guard has stopped us.
+ $script:lastTemp=Read-Temperature $script:lastTemp
+ return (Read-Map $Name)
+}
+function Invoke-Smoke{
+ New-Item -ItemType Directory -Path $OutDir -Force|Out-Null
+ $script:sp=$null;$script:log=$null;$script:tail='';$script:lastTemp=$null
+ $script:report=[ordered]@{status='INCOMPLETE';scope='read_only_charger_lifecycle_smoke_not_charge_qualification_or_watts';temperatures=@();samples=@();before=@{};after=@{};hostWrites=0;navigation=0;readCommands=0;consoleClearBytes=0;rxChars=0;startupRxChars=0;lastRequest=$null;transportHint='NOT_CLASSIFIED'}
+ $script:clock=[Diagnostics.Stopwatch]::StartNew()
+ try{
+  $script:log=[IO.StreamWriter]::new((Join-Path $OutDir 'serial.log'),$false,[Text.UTF8Encoding]::new($false));$script:log.AutoFlush=$true
+  $script:sp=[IO.Ports.SerialPort]::new($Port,115200,[IO.Ports.Parity]::None,8,[IO.Ports.StopBits]::One)
+  $script:sp.Encoding=[Text.Encoding]::UTF8;$script:sp.WriteTimeout=1000;$script:sp.Open()
+  Receive-Startup
+  $script:lastTemp=Read-Temperature
+  if((Read-Field 'p1548_revision') -ne '1548' -or (Read-Field 'p1547_profile') -ne '1'){throw 'P1548 c48=1 inherited profile not active'}
+  $script:report.chargerFirst=Read-Checked 'p1548_charger_stats'
+  Assert-Charger $script:report.chargerFirst
+  $script:report.boot=Read-Field 'p1273_boot_identity'
+  Require (Read-Checked 'p9_panel_stats') @{display_requested=1;panel_ready=1;panel_asleep=0} 'Home requested ON'
+  $radio=Read-Checked 'p1533_wifi_link';Require $radio @{on=0;linked=0} 'Wi-Fi OFF'
+  if((Read-Field 'p1522_ufs_irq') -ne '0' -or (Read-Field 'p12711_hash_policy') -ne '0'){throw 'expected polling UFS and stock hash'}
+  $script:report.diagnosticStride=Read-Field 'p1522_gl_timing_stride'
+  foreach($k in @('p1548_charger_stats','p127142_charger_stats','p1546_policy_stats','p1547_gpu_stats','p1539_gpu_stats','p1547_shub_stats','p1533_floor_stats','p1231_ufs_stats','p1540_acpm_stats','p127149_present_stats','p12714_pacing_stats')){
+   $script:report.before[$k]=Read-Checked $k
+  }
+  Require $script:report.before.p1231_ufs_stats @{nufs=1;floor_safe=1;dead=0;read_errors=0;write_errors=0;refused=0;write_refused=0} 'native UFS'
+  Require $script:report.before.p1533_floor_stats @{state=0;transition=0;dvfs_error=0} 'no experimental floor'
+  Assert-GpuObserved $script:report.before.p1539_gpu_stats
+  Assert-GpuLifecycle $script:report.before.p1547_gpu_stats
+  Assert-Charger $script:report.before.p1548_charger_stats
+  while($script:clock.ElapsedMilliseconds -lt 1000*$Seconds){
+   $script:lastTemp=Read-Temperature $script:lastTemp
+   $p=$script:report.before.p1546_policy_stats;Require $p @{enabled=1} 'cool policy'
+   if((Number $p 'notify_fps') -notin @(20,30)){throw 'unexpected notification budget'}
+   $g=Read-Map 'p1539_gpu_stats';Assert-GpuObserved $g
+   $script:report.samples+=@(@{elapsedMs=$script:clock.ElapsedMilliseconds;temp=$script:lastTemp;initialPolicy=$p;gpu=$g})
+   Write-Host ("t={0:n1}s BIG={1:n1} LITTLE={2:n1} GPU={3:n1} initial_cap={4} gate={5} off_ms={6}" -f ($script:clock.ElapsedMilliseconds/1000),([double]$script:lastTemp.big/1000),([double]$script:lastTemp.little/1000),([double]$script:lastTemp.gpu/1000),$p.notify_fps,$g.domain,$g.off_ms)
+   $wait=[Diagnostics.Stopwatch]::StartNew();while($wait.ElapsedMilliseconds -lt 3000 -and $script:clock.ElapsedMilliseconds -lt 1000*$Seconds){[void](Read-Chunk);Start-Sleep -Milliseconds 100}
+  }
+  foreach($k in @('p1548_charger_stats','p127142_charger_stats','p1546_policy_stats','p1547_gpu_stats','p1539_gpu_stats','p1547_shub_stats','p1533_floor_stats','p1231_ufs_stats','p1540_acpm_stats','p127149_present_stats','p12714_pacing_stats')){
+   $script:report.after[$k]=Read-Checked $k
+  }
+  Require $script:report.after.p1231_ufs_stats @{nufs=1;floor_safe=1;dead=0;read_errors=0;write_errors=0;refused=0;write_refused=0} 'native UFS'
+  Require $script:report.after.p1533_floor_stats @{state=0;transition=0;dvfs_error=0} 'no experimental floor'
+  Assert-GpuObserved $script:report.after.p1539_gpu_stats
+  Assert-GpuLifecycle $script:report.after.p1547_gpu_stats
+  Assert-Charger $script:report.after.p1548_charger_stats
+  $c=$script:report.after.p1548_charger_stats
+  $script:report.chargerObservation=if($c.guard -ne '0' -or $c.verified -eq '0' -or $c.result -ne '4'){'GUARDED_OR_NOT_VERIFIED'}elseif($c.target_input_ma -eq '900'){'SOURCE_PREVIEW_900_NO_LIMIT_WRITE'}else{'WDT_OBSERVED_NO_HIGH_CURRENT_PROOF'}
+  Write-Host ("CHARGER: input_ceiling={0}mA charge_ceiling={1}mA Rp={2}mA preview={3}mA state={4} verified={5} battery_current={6}mA" -f $c.input_ma,$c.charge_ma,$c.rp_ma,$c.target_input_ma,$c.state,$c.verified,$c.current_ma)
+  if((Read-Field 'p1273_boot_identity') -ne $script:report.boot){throw 'boot identity changed'}
+  Require (Read-Checked 'p1533_wifi_link') @{on=0;linked=0;epoch=$radio.epoch} 'radio unchanged'
+  Require (Read-Checked 'p9_panel_stats') @{display_requested=1;panel_ready=1;panel_asleep=0} 'Home requested ON'
+  foreach($k in @('unclassified')){if((Number $script:report.after.p1540_acpm_stats $k) -ne (Number $script:report.before.p1540_acpm_stats $k)){throw 'unclassified ACPM publication changed'}}
+  $script:report.status='OBSERVED_SHORT_SMOKE'
+ }catch{
+  $script:report.failure=$_.Exception.Message
+  $script:report.status=if($script:report.failure -match 'THERMAL|RAPID_RISE|STALE_TMU|INVALID_TEMPERATURE'){'STOPPED_THERMAL'}else{'STOPPED_INCOMPLETE'}
+  Write-Warning ("Stop: "+$script:report.failure+"; no further device commands")
+ }finally{
+  $script:report.elapsedMs=$script:clock.ElapsedMilliseconds
+  if($script:sp){if($script:sp.IsOpen){$script:sp.Close()};$script:sp.Dispose()}
+  if($script:log){$script:log.Dispose()}
+  $script:report|ConvertTo-Json -Depth 12|Set-Content -LiteralPath (Join-Path $OutDir 'charger-lifecycle.json') -Encoding UTF8
+  Write-Host "REPORT DIRECTORY: $OutDir"
+  Write-Host "RESULT: $($script:report.status)"
+ }
+ return $(if($script:report.status -eq 'OBSERVED_SHORT_SMOKE'){0}else{2})
+}
+# Entry point: no hidden device writes or automatic navigation.
+exit (Invoke-Smoke)
