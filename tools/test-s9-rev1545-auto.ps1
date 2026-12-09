@@ -1161,4 +1161,44 @@ $sc=@{rows=@(@{id='132';span='9275420'})}
 Assert-Value @(Get-ProducerMatches $prov $prov $sc)[0].status 'MATCHED_LIVE_LIFETIME' 'same lifetime'
 $prov.rows[0].live='0'
 Assert-Value @(Get-ProducerMatches $prov $prov $sc)[0].status 'UNPROVEN_IDENTITY' 'dead record rejected'
+# Reproduce 034447: valid static observer, zero GPU/GL/target rows.
+# Missing coverage must not stop the suite as a hardware fault.
+$trial=@{
+    profile='StaticHome';rollback='READBACK_CONFIRMED'
+    transportEvidence=@{status='CLEAN_OBSERVED'}
+    surfaceDelta=@{timeout=0};gpu=@{status='NOT_EXERCISED';service=@()}
+    render=@{status='NOT_EXERCISED';contexts=@()}
+    hashEvidence=@{status='PARTIAL';auditDirty=0};g2Evidence='OBSERVATION_ONLY'
+    targetCosts=$null
+}
+Assert-Value (Get-P1545WakeStatus $trial) 'PARTIAL_SHORT_WAKE_RESTORED' 'static null is not FBO fault'
+$trial.targetCosts=@()
+Assert-Value (Get-P1545WakeStatus $trial) 'PARTIAL_SHORT_WAKE_RESTORED' 'empty target list'
+$trial.targetCosts=@($null)
+Assert-Value (Get-P1545WakeStatus $trial) 'PARTIAL_SHORT_WAKE_RESTORED' 'explicit null row'
+$trial.targetCosts=@(@{fbo_bad='1'})
+Assert-Value (Get-P1545WakeStatus $trial) 'FAULT_EVIDENCE_RESTORED' 'actual FBO failure'
+$trial.targetCosts=@(@{fbo_bad='0'},$null,@{fbo_bad=2})
+Assert-Value (Get-P1545WakeStatus $trial) 'FAULT_EVIDENCE_RESTORED' 'actual failure after null row'
+$trial.targetCosts=@(@{fbo_bad='0'})
+$trial.gpu=@{status='OBSERVED';service=@(@{failed=0})}
+$trial.render=@{status='OBSERVED_CLOSED_CONTEXTS';contexts=@(@{cost=@{g2_fault='0'}})}
+$trial.hashEvidence=@{status='OBSERVED';auditDirty=0}
+Assert-Value (Get-P1545WakeStatus $trial) 'OBSERVED_SHORT_WAKE_RESTORED' 'complete healthy wake'
+$trial.targetCosts=@(@{})
+Assert-Value (Get-P1545WakeStatus $trial) 'PARTIAL_SHORT_WAKE_RESTORED' 'missing FBO field is not qualification'
+$trial.targetCosts=@(@{fbo_bad='bad'})
+Assert-Value (Get-P1545WakeStatus $trial) 'PARTIAL_SHORT_WAKE_RESTORED' 'invalid FBO field is not qualification'
+$trial.targetCosts=@(@{fbo_bad='0'})
+$trial.surfaceDelta.timeout=1
+Assert-Value (Get-P1545WakeStatus $trial) 'FAULT_EVIDENCE_RESTORED' 'surface timeout still stops'
+$trial.surfaceDelta.timeout=0;$trial.gpu.service[0].failed=1
+Assert-Value (Get-P1545WakeStatus $trial) 'FAULT_EVIDENCE_RESTORED' 'GPU failure still stops'
+$trial.gpu.service[0].failed=0;$trial.render.contexts[0].cost.g2_fault='1'
+Assert-Value (Get-P1545WakeStatus $trial) 'FAULT_EVIDENCE_RESTORED' 'G2 failure still stops'
+$trial.render.contexts[0].cost.g2_fault='0';$trial.hashEvidence.auditDirty=1
+Assert-Value (Get-P1545WakeStatus $trial) 'FAULT_EVIDENCE_RESTORED' 'audit dirty still stops'
+$trial.hashEvidence.auditDirty=0;$trial.transportEvidence.status='PARTIAL'
+Assert-Value (Get-P1545WakeStatus $trial) 'TRANSPORT_EVIDENCE_INCOMPLETE_RESTORED' 'transport gate unchanged'
 'PASS P1545 static observer, provenance, retained final, target and fresh floor opt-in'
+'PASS P1545 wake status: absent target vs real FBO failure, missing coverage, preserved fault guards'

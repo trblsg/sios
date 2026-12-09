@@ -3535,6 +3535,24 @@ function Get-ShortWakeGpu($Window,$Snapshot){
     }
     return @{owners=$rows;pages=$pages;dropped=$dropped;service=$exec;serviceHeader=$v;status=$(if(!$rows.Count){'NOT_EXERCISED'}elseif($pages -ne 4 -or $dropped -or $v.gen -ne $Window.gen -or $v.dropped -ne '0'){'PARTIAL'}else{'OBSERVED'});scope='enqueue_and_serialized_service_not_GPU_busy'}
 }
+# PowerShell pipelines can enumerate a null as one item; absence of a
+# target record is not a failed FBO probe. Keep safety and coverage distinct.
+function Get-P1545WakeStatus($r){
+    if($r.transportEvidence.status -ne 'CLEAN_OBSERVED'){return 'TRANSPORT_EVIDENCE_INCOMPLETE_RESTORED'}
+    $targets=@($r.targetCosts|Where-Object {$null -ne $_})
+    $badTargets=@($targets|Where-Object {$_.fbo_bad -match '^\d+$' -and [uint64]$_.fbo_bad -gt 0})
+    if($r.surfaceDelta.timeout -or @($r.gpu.service|Where-Object {$null -ne $_ -and $_.failed -gt 0}).Count -or
+        @($r.render.contexts|Where-Object {$null -ne $_ -and $_.cost -and $_.cost.g2_fault -ne '0'}).Count -or
+        $r.hashEvidence.auditDirty -or $badTargets.Count){return 'FAULT_EVIDENCE_RESTORED'}
+    # StaticHome may legitimately have no completed frames. A missing
+    # target witness (or malformed row) remains partial, never a pass.
+    if($r.render.status -ne 'OBSERVED_CLOSED_CONTEXTS' -or $r.gpu.status -ne 'OBSERVED' -or
+        $r.hashEvidence.status -ne 'OBSERVED' -or $r.g2Evidence -like 'NOT_EXERCISED*' -or
+        !$targets.Count -or @($targets|Where-Object {$_.fbo_bad -notmatch '^\d+$'}).Count){
+        return 'PARTIAL_SHORT_WAKE_RESTORED'
+    }
+    return 'OBSERVED_SHORT_WAKE_RESTORED'
+}
 function Invoke-ShortWakeTrial([string]$Root,[string]$Name,[string]$TrialProfile,[string]$PriorBoot,$MatchTemperature=$null){
     $dir=Join-Path $Root $Name
     New-Item -ItemType Directory -Path $dir -Force|Out-Null
@@ -3667,7 +3685,7 @@ function Invoke-ShortWakeTrial([string]$Root,[string]$Name,[string]$TrialProfile
         $raw=Get-Content -LiteralPath (Join-Path $dir 'serial.log') -Raw
         $r.render=Get-ShortWakeRender $raw $r.window
         $r.provenanceAfter=Get-ProducerPages
-        $r.targetCosts=Get-P1545TargetRows $raw $r.window $r.render
+        $r.targetCosts=@(Get-P1545TargetRows $raw $r.window $r.render)
         $r.hashEvidence=Get-WakeFreshness $raw $r.window $r.render $r.hashRequested
         $r.surfaceCosts=Get-WakeSurfaceRows $raw $r.window $r.render
         $r.producerMatches=@(Get-ProducerMatches $r.provenanceBefore $r.provenanceAfter $r.surfaceCosts)
@@ -3680,7 +3698,7 @@ function Invoke-ShortWakeTrial([string]$Root,[string]$Name,[string]$TrialProfile
             if(!$r.g2Lease){'NOT_EXERCISED_LEASE'}elseif(@($r.render.contexts|Where-Object {$_.cost -and (Get-FieldNumber $_.cost 'g2_skip') -gt 0}).Count){'OBSERVED_SKIPS'}else{'NOT_EXERCISED_SKIP'}
         }else{'OBSERVATION_ONLY'}
         $r.posterStatus=if(@($r.cpu.tasks|Where-Object {$_.name -match 'Poster'}).Count -or $r.metalWake.inWindow.Count){'OBSERVED_ACTIVITY_NOT_CAUSE'}else{'NOT_EXERCISED'}
-        $r.status=if($r.transportEvidence.status -ne 'CLEAN_OBSERVED'){'TRANSPORT_EVIDENCE_INCOMPLETE_RESTORED'}elseif($r.surfaceDelta.timeout -or @($r.gpu.service|Where-Object {$_.failed -gt 0}).Count -or @($r.render.contexts|Where-Object {$_.cost -and $_.cost.g2_fault -ne '0'}).Count -or $r.hashEvidence.auditDirty -or @($r.targetCosts|Where-Object {$_.fbo_bad -ne '0'}).Count){'FAULT_EVIDENCE_RESTORED'}elseif($r.render.status -ne 'OBSERVED_CLOSED_CONTEXTS' -or $r.gpu.status -ne 'OBSERVED' -or $r.hashEvidence.status -ne 'OBSERVED' -or $r.g2Evidence -like 'NOT_EXERCISED*'){'PARTIAL_SHORT_WAKE_RESTORED'}else{'OBSERVED_SHORT_WAKE_RESTORED'}
+        $r.status=Get-P1545WakeStatus $r
         if($TrialProfile -eq 'WakeOnly' -and $r.status -in @('OBSERVED_SHORT_WAKE_RESTORED','PARTIAL_SHORT_WAKE_RESTORED')){Send-NavigationOnce 'home' 'restore-home-after-witness';Pump 1000;Assert-ShortWakePanel 1}
     }catch{$r.failure=$_.Exception.Message;$r.status='INCOMPLETE_UNCERTAIN';Note "STOP short wake: $($r.failure); no retry/toggle on uncertainty"}
     finally{
@@ -3707,7 +3725,7 @@ function Invoke-WakeGraphicsSuite {
     $allRaw=(@($results|ForEach-Object {Get-Content -LiteralPath (Join-Path $_.reportDir 'serial.log') -Raw}) -join "`n")
     $reconciled=@(foreach($r in $results){
         $render=Get-ShortWakeRender $allRaw $r.window
-        @{profile=$r.profile;boot=$r.boot;window=$r.window;original=$r.status;render=$render;freshness=(Get-WakeFreshness $allRaw $r.window $render $r.hashRequested);surfaceCosts=(Get-WakeSurfaceRows $allRaw $r.window $render);targetCosts=(Get-P1545TargetRows $allRaw $r.window $render)}
+        @{profile=$r.profile;boot=$r.boot;window=$r.window;original=$r.status;render=$render;freshness=(Get-WakeFreshness $allRaw $r.window $render $r.hashRequested);surfaceCosts=(Get-WakeSurfaceRows $allRaw $r.window $render);targetCosts=@(Get-P1545TargetRows $allRaw $r.window $render)}
     })
     ConvertTo-Json -InputObject $reconciled -Depth 14|Set-Content -LiteralPath (Join-Path $OutDir 'wake-reconciled.json') -Encoding UTF8
     if(@($results|Where-Object {$_.status -eq 'PARTIAL_SHORT_WAKE_RESTORED'}).Count){Write-Warning 'Wake suite completed with incomplete evidence; no fault inferred';return 3}

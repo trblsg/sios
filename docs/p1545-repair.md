@@ -11,7 +11,7 @@ Retained 32 large wrapped lifetimes read before/after, idle 180s read-only. No n
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\s9-rev1545-auto.ps1 -Port COM125 -WakeGraphicsSuite -WakeOffSeconds 5 -CoolWaitSeconds 180
 ```
-StaticHome / WakeOnly / WakeHome. No repeated HashExact or G2; optional legacy individual profiles retained. State0, fresh samples, observed cputop and <=2C matching; timeout means NOT_EXERCISED_THERMAL, not permission to bypass guard. WakeOnly restores Home after the recorded window. Output wake-suite.json and wake-reconciled.json, per-window provenanceBefore/After, producerMatches, targetCosts, hashThroughput. Exit 3 incomplete safe evidence or thermal refusal, exit 2 hard/uncertain. No actual direct FBO or import policy change. Idle zero render cannot be inferred from missing GL.
+StaticHome / WakeOnly / WakeHome. No repeated HashExact or G2; optional legacy individual profiles retained. State0, fresh samples, observed cputop and <=2C matching; timeout means NOT_EXERCISED_THERMAL, not permission to bypass guard. WakeOnly restores Home after the recorded window. Output wake-suite.json and wake-reconciled.json, per-window provenanceBefore/After, producerMatches, targetCosts, hashThroughput. A static window with no GL/GPU/target rows is partial, not an FBO fault; the suite continues after confirmed rollback. Only an observed positive fbo_bad count is a target fault. Exit 3 incomplete safe evidence or thermal refusal, exit 2 hard/uncertain. No actual direct FBO or import policy change. Idle zero render cannot be inferred from missing GL.
 
 ## T5 fresh floor
 ```powershell
@@ -21,6 +21,6 @@ powershell -ExecutionPolicy Bypass -File .\s9-rev1545-auto.ps1 -Port COM125 -Coo
 
 ## T6 cool OFF baseline
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\s9-rev1545-auto.ps1 -Port COM125 -RequireCoolOff -NoDispPilot -NoDispHold -MaxCycles 1 -OffSeconds 120 -ExpectedWifiLink 0 -CoolWaitSeconds 180
+powershell -ExecutionPolicy Bypass -File .\s9-rev1545-auto.ps1 -Port COM125 -RequireCoolOff -NoDispPilot -NoDispHold -MaxCycles 1 -OffSeconds 120 -CoolWaitSeconds 180
 ```
-Only execute with normal thermal admission. Stock DISP, existing guarded OFF policy, no low hold. No repeated ladder or Wi-Fi lease. If thermal refusal, retain evidence; do not force test. No standalone hash SIMD benchmark/new mapping/fence/CA hook in this revision; report existing sampled throughput. Native CI and device validation pending.
+For radio OFF, leave ExpectedWifiLink omitted and verify the before/after radio state. ExpectedWifiLink 0 instead requires radio ON and unlinked; it is a distinct workload, not radio OFF. Only execute with normal thermal admission. Stock DISP, existing guarded OFF policy, no low hold. No repeated ladder or Wi-Fi lease. If thermal refusal, retain evidence; do not force test. No standalone hash SIMD benchmark/new mapping/fence/CA hook in this revision; report existing sampled throughput. Native CI and device validation pending.
