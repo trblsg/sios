@@ -1,5 +1,5 @@
 #requires -Version 5.1
-# Rev15.2.28 Charger Lifecycle. Read-only smoke; no navigation, no writes, no waits for cooling.
+# Rev15.2.28 Charger Lifecycle hotfix P1548.1. Read-only smoke; no navigation, no writes, no waits for cooling.
 [CmdletBinding()]
 param(
  [ValidatePattern('^COM[0-9]+$')][string]$Port='COM125',
@@ -48,13 +48,14 @@ function Assert-GpuObserved($G){
  if($G.domain -eq '1' -and $G.safe -ne '1'){throw 'ON GPU unsafe'}
 }
 function Assert-Charger($C){
- Require $C @{enabled=1;limit_writes=0} 'guarded charger'
- foreach($k in @('seq','at','age_ms','valid','cc_valid','temp_valid','state','input_ma','charge_ma','rp_ma','target_input_ma','stable','guard','result','kick_ack','verified','errors')){[void](Number $C $k)}
+ Require $C @{policy_rev=2;enabled=1;limit_writes=0} 'P1548.1 guarded charger'
+ foreach($k in @('seq','at','age_ms','valid','cc_valid','temp_valid','state','input_ma','charge_ma','rp_ma','cc_path','preview_guard','target_input_ma','stable','guard','result','kick_ack','verified','errors')){[void](Number $C $k)}
  if((Number $C 'seq') -eq 0 -or (Number $C 'seq') % 2 -ne 0 -or (Number $C 'at') -eq 0 -or (Number $C 'age_ms') -gt 35000){throw 'charger snapshot missing/stale'}
  if((Number $C 'errors') -ne 0 -or (Number $C 'state') -eq 11 -or ((Number $C 'guard') -band 512)){throw 'CHARGER_WDT_OR_LATCHED_FAULT'}
  if((Number $C 'verified') -gt (Number $C 'kick_ack')){throw 'charger verification exceeds ACK count'}
  if((Number $C 'target_input_ma') -notin @(0,900)){throw 'invalid input preview'}
- if($C.target_input_ma -eq '900' -and ($C.rp_ma -notin @('1500','3000') -or $C.stable -ne '3' -or $C.guard -ne '0' -or $C.host -ne '1' -or $C.input_ma -ne '500')){throw 'unqualified input preview'}
+ if($C.cc_path -eq '2' -and ($C.rp_ma -ne '0' -or $C.target_input_ma -ne '0' -or $C.cc0 -ne '00' -or $C.cc1 -ne '08' -or (Number $C 'input_ma') -gt 500 -or (Number $C 'charge_ma') -gt 450)){throw 'legacy witness cannot grant current'}
+ if($C.target_input_ma -eq '900' -and ($C.cc_path -ne '1' -or $C.preview_guard -ne '0' -or $C.rp_ma -notin @('1500','3000') -or $C.stable -ne '3' -or $C.guard -ne '0' -or $C.host -ne '1' -or $C.input_ma -ne '500')){throw 'unqualified input preview'}
  # Guarded-off/no kick is retained as evidence, not treated as healthy charging.
 }
 function Assert-GpuLifecycle($G){
@@ -171,8 +172,8 @@ function Invoke-Smoke{
   Assert-GpuLifecycle $script:report.after.p1547_gpu_stats
   Assert-Charger $script:report.after.p1548_charger_stats
   $c=$script:report.after.p1548_charger_stats
-  $script:report.chargerObservation=if($c.guard -ne '0' -or $c.verified -eq '0' -or $c.result -ne '4'){'GUARDED_OR_NOT_VERIFIED'}elseif($c.target_input_ma -eq '900'){'SOURCE_PREVIEW_900_NO_LIMIT_WRITE'}else{'WDT_OBSERVED_NO_HIGH_CURRENT_PROOF'}
-  Write-Host ("CHARGER: input_ceiling={0}mA charge_ceiling={1}mA Rp={2}mA preview={3}mA state={4} verified={5} battery_current={6}mA" -f $c.input_ma,$c.charge_ma,$c.rp_ma,$c.target_input_ma,$c.state,$c.verified,$c.current_ma)
+  $script:report.chargerObservation=if($c.guard -ne '0' -or $c.verified -eq '0' -or $c.result -ne '4'){'GUARDED_OR_NOT_VERIFIED'}elseif($c.target_input_ma -eq '900'){'SOURCE_PREVIEW_900_NO_LIMIT_WRITE'}elseif($c.cc_path -eq '2'){'WDT_OBSERVED_LEGACY_WITNESS_NO_HIGH_CURRENT_PROOF'}else{'WDT_OBSERVED_NO_HIGH_CURRENT_PROOF'}
+  Write-Host ("CHARGER: input_ceiling={0}mA charge_ceiling={1}mA Rp={2}mA preview={3}mA state={4} verified={5} battery_current={6}mA cc_path={7} preview_guard={8}" -f $c.input_ma,$c.charge_ma,$c.rp_ma,$c.target_input_ma,$c.state,$c.verified,$c.current_ma,$c.cc_path,$c.preview_guard)
   if((Read-Field 'p1273_boot_identity') -ne $script:report.boot){throw 'boot identity changed'}
   Require (Read-Checked 'p1533_wifi_link') @{on=0;linked=0;epoch=$radio.epoch} 'radio unchanged'
   Require (Read-Checked 'p9_panel_stats') @{display_requested=1;panel_ready=1;panel_asleep=0} 'Home requested ON'

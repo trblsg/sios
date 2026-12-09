@@ -57,11 +57,15 @@ $l=@{enabled=1;job_fail_boot=0;wake_fail_boot=0;sessions=2;closed_ms=35001;close
 Assert-GpuLifecycle $l
 $l.closed_gates=25;$caught=$false;try{Assert-GpuLifecycle $l}catch{$caught=$true};if(!$caught){throw 'cumulative budget accepted'}
 $l.closed_gates=1;$l.job_fail_boot=1;$caught=$false;try{Assert-GpuLifecycle $l}catch{$caught=$true};if(!$caught){throw 'boot job fault accepted'}
-$c=@{enabled='1';limit_writes='0';seq='4';at='100';age_ms='100';valid='1';cc_valid='1';temp_valid='1';state='3';input_ma='500';charge_ma='450';rp_ma='500';target_input_ma='0';stable='0';guard='0';result='4';kick_ack='2';verified='2';errors='0';host='1'}
+$c=@{policy_rev='2';cc_path='1';preview_guard='66';cc0='51';cc1='00';enabled='1';limit_writes='0';seq='4';at='100';age_ms='100';valid='1';cc_valid='1';temp_valid='1';state='3';input_ma='500';charge_ma='450';rp_ma='500';target_input_ma='0';stable='0';guard='0';result='4';kick_ack='2';verified='2';errors='0';host='1'}
 Assert-Charger $c
-$c.rp_ma='1500';$c.target_input_ma='900';$c.stable='3';Assert-Charger $c
+$c.rp_ma='1500';$c.target_input_ma='900';$c.stable='3';$c.preview_guard='0';Assert-Charger $c
 $c.rp_ma='500';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'unqualified preview accepted'}
 $c.target_input_ma='0';$c.state='11';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'expired WDT accepted'}
 $c.state='3';$c.errors='1';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'charger error accepted'}
 $c.errors='0';$c.guard='512';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'latched fault accepted'}
-'PASS P1548 console recovery, GPU lifecycle, guarded charger and source preview mocks'
+$c.guard='0';$c.cc_path='2';$c.cc0='00';$c.cc1='08';$c.rp_ma='0';$c.preview_guard='70';$c.stable='0';Assert-Charger $c
+$c.target_input_ma='900';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'legacy current grant accepted'}
+$c.target_input_ma='0';$c.input_ma='900';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'legacy raised limit accepted'}
+$c.input_ma='500';$c.policy_rev='1';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'old policy accepted'}
+'PASS P1548.1 console recovery, GPU lifecycle, strict legacy witness and separate preview mocks'
