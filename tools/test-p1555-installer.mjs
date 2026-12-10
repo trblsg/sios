@@ -22,4 +22,5 @@ check(process.platform==='win32'?'powershell.exe':'pwsh',['-NoProfile','-Executi
 check(process.platform==='win32'?'powershell.exe':'pwsh',['-NoProfile','-ExecutionPolicy','Bypass','-File','tools/test-s9-rev1555-auto.ps1']);
 check(process.platform==='win32'?'powershell.exe':'pwsh',['-NoProfile','-ExecutionPolicy','Bypass','-File','tools/test-s9-rev1556-auto.ps1']);
 check(process.platform==='win32'?'powershell.exe':'pwsh',['-NoProfile','-ExecutionPolicy','Bypass','-File','tools/test-s9-rev1557-auto.ps1']);
-console.log('PASS P1557 installer guard and host mocks (native and device validation separate)');
+check(process.platform==='win32'?'powershell.exe':'pwsh',['-NoProfile','-ExecutionPolicy','Bypass','-File','tools/test-s9-rev1558-auto.ps1']);
+console.log('PASS P1558 installer guard and host mocks (native and device validation separate)');
