@@ -1,0 +1,95 @@
+#requires -Version 5.1
+$ErrorActionPreference='Stop'
+$tokens=$null;$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 's9-rev1552-auto.ps1'),[ref]$tokens,[ref]$errors)
+if($errors.Count){throw ($errors|Out-String)}
+foreach($f in $ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst]},$false)){. ([scriptblock]::Create($f.Extent.Text))}
+function Check($a,$z){if([string]$a -cne [string]$z){throw "expected $z got $a"}}
+$t=@{big='62000';little='61000';gpu='61000';battery='35';age_ms='600';valid='1';state='0';sample='26000000'}
+Check (Get-CoolStop $t) ''
+foreach($k in @('big','little','gpu','battery')){
+ $z=$t.Clone();$z[$k]=@{big=70000;little=68000;gpu=70000;battery=42}[$k];Check (Get-CoolStop $z) 'THERMAL_LIMIT'
+}
+$z=$t.Clone();$z.age_ms='2001';Check (Get-CoolStop $z) 'INVALID_OR_STALE_TMU'
+$z=$t.Clone();$z.valid='0';Check (Get-CoolStop $z) 'INVALID_OR_STALE_TMU'
+$z=$t.Clone();$z.state='3';Check (Get-CoolStop $z) 'THERMAL_LIMIT'
+$z=$t.Clone();$z.sample='52000000';$z.big='64000';Check (Get-CoolStop $z $t) 'RAPID_RISE'
+$g=@{fault='0';wake_failed='0';active='1';domain='0';safe='0';mode='3';auto='0';limit='24';gates='1';jobs='0';off_ms='1000'}
+Assert-GpuObserved $g
+$g.domain='1';$g.safe='1';$g.jobs='1';Assert-GpuObserved $g
+$g.active='0';$g.mode='2';$g.auto='1';Assert-GpuObserved $g
+$g.fault='1';$caught=$false;try{Assert-GpuObserved $g}catch{$caught=$true};if(!$caught){throw 'GPU fault not stopped'}
+$scriptText=Get-Content (Join-Path $PSScriptRoot 's9-rev1552-auto.ps1') -Raw
+if($scriptText -match 'sysctl kern\.hakios\.[^"\r\n]+=' -or $scriptText -match 'Send-Navigation|Set-Once'){throw 'unexpected device write/navigation'}
+# Initial receive-only settle is required before first thermal command.
+if($scriptText -notmatch '\.Open\(\)\s+Receive-Startup\s+\$script:lastTemp=Read-Temperature'){throw 'missing serial settle'}
+if($scriptText -notmatch '\$timeout=if\(\$first\)\{5000\}else\{2000\}'){throw 'first read deadline'}
+if(([regex]::Matches($scriptText,'\$script:sp\.Write\(')).Count -ne 1){throw 'unexpected extra serial command path'}
+foreach($hint in @('NO_SERIAL_RX','NO_RX_AFTER_REQUEST','RX_WITHOUT_MATCHED_REPLY')){if(!$scriptText.Contains($hint)){throw "missing $hint"}}
+'PASS P1546 read-only smoke, cold/heat/slope guards and active/OFF GPU observation'
+# Replay the exact captured 127-character PuTTY buffer with the
+# source-defined usbacm_line_feed semantics (DEL removes a byte).
+function Invoke-LineModel([string]$Initial,[string]$Bytes){
+ $line=$Initial;$commands=@()
+ foreach($ch in $Bytes.ToCharArray()){
+  $b=[int]$ch
+  if($b -eq 10 -or $b -eq 13){if($line.Length){$commands+=@($line);$line=''};continue}
+  if($b -eq 8 -or $b -eq 127){if($line.Length){$line=$line.Substring(0,$line.Length-1)};continue}
+  if($b -ge 32 -and $b -le 126 -and $line.Length -lt 127){$line+=$ch}
+ }
+ return $commands
+}
+$stale=('PuTTY'*26).Substring(0,127)
+$cmd='sysctl kern.hakios.p1530_temperature'
+Check (Invoke-LineModel $stale ($cmd+[char]10)) $stale
+$wire=New-ReadCommand 'p1530_temperature' $true
+Check $wire.Length (128+$cmd.Length+1)
+foreach($pending in @('', 'return', 'sysctl kern.hakios.p1541_floor_auto=183', $stale)){
+ $out=@(Invoke-LineModel $pending $wire)
+ Check $out.Count 1
+ Check $out[0] $cmd
+}
+Check (New-ReadCommand 'p1546_revision' $false) ("sysctl kern.hakios.p1546_revision"+[char]10)
+'PASS P1546 startup drain, single request and bounded transport diagnostics'
+$g.fault='0';$g.active='1';$g.mode='3';$g.auto='0';$g.limit='23';Assert-GpuObserved $g
+$g.limit='0';$caught=$false;try{Assert-GpuObserved $g}catch{$caught=$true};if(!$caught){throw 'zero budget accepted'}
+$l=@{enabled=1;job_fail_boot=0;wake_fail_boot=0;sessions=2;closed_ms=35001;closed_gates=1;closed_off_ms=27814;last_clean=1;stop=0;stop_mask=0;active=1;madvise_unlocked=100}
+Assert-GpuLifecycle $l
+$l.closed_gates=25;$caught=$false;try{Assert-GpuLifecycle $l}catch{$caught=$true};if(!$caught){throw 'cumulative budget accepted'}
+$l.closed_gates=1;$l.job_fail_boot=1;$caught=$false;try{Assert-GpuLifecycle $l}catch{$caught=$true};if(!$caught){throw 'boot job fault accepted'}
+$c=@{version='1';enabled='1';raise_writes='0';enable_writes='0';seq='4';at='100';age_ms='100';epoch='1';valid='1';cc_valid='1';temp_valid='1';host='1';state='1';input_ma='500';charge_ma='450';rp_ma='0';cdp_preview='900';stable='3';guard='1024';action='1';result='4';writes='2';verified='2';errors='0';kicks='2';downs='0';offs='0';flags='0';session='1';source='2';bc='82';charging_s='15'}
+Assert-Charger $c
+$c.bc='85';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'unknown source CDP preview accepted'}
+$c.cdp_preview='0';$c.stable='0';$c.source='4';$c.input_ma='475';$c.downs='1';$c.writes='3';$c.verified='3';Assert-Charger $c
+$c.raise_writes='1';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'raise accepted'}
+$c.raise_writes='0';$c.state='11';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'expired WDT accepted'}
+$c.state='1';$c.errors='1';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'error accepted'}
+$c.errors='0';$c.flags='16';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'terminal accepted'}
+$c.flags='64';$c.offs='1';$c.writes='4';$c.verified='4';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'protective off did not stop'}
+$f=@{state='2';mode='1';transition='1';dvfs_error='0';cur='949000';reason='0';seq='1'}
+Assert-Floor $f
+$f.state='3';Assert-Floor $f
+$f.state='5';$f.cur='1053000';$f.transition='0';Assert-Floor $f
+$f.state='6';$caught=$false;try{Assert-Floor $f}catch{$caught=$true};if(!$caught){throw 'unresolved restore accepted'}
+$f.state='5';$f.dvfs_error='1';$caught=$false;try{Assert-Floor $f}catch{$caught=$true};if(!$caught){throw 'floor error accepted'}
+Check (Wifi-Coverage @{on='1';linked='0';epoch='2'}) 'NOT_ELIGIBLE_WIFI_ON'
+Check (Wifi-Coverage @{on='0';linked='0';epoch='2'} @{on='0';linked='0';epoch='3'}) 'NOT_ELIGIBLE_WIFI_CHANGED'
+Check (Wifi-Coverage @{on='0';linked='0';epoch='2'} @{on='0';linked='0';epoch='2'}) 'OFF_OBSERVED'
+$i=@{version='1';enabled='1';scope='qualified_source_lease';age_ms='100';guard='260';input_ma='500';stable='0';attempted='0';active='0';raised='0';rollback_attempted='0';rollback_verified='0';fault='0'}
+Assert-Input $i
+Check (Input-Observation $i) 'BLOCKED_CC_NOT_COHERENT'
+$i.guard='0';$i.input_ma='900';$i.stable='3';$i.attempted='1';$i.active='1';$i.raised='1';Assert-Input $i
+Check (Input-Observation $i) 'INPUT_900_REGISTER_VERIFIED'
+$i.age_ms='1501';$caught=$false;try{Assert-Input $i}catch{$caught=$true};if(!$caught){throw 'stale monitor accepted'}
+$i.age_ms='100';$i.active='0';$i.rollback_attempted='1';$i.rollback_verified='1';$i.input_ma='475';$i.guard='512';Assert-Input $i
+Check (Input-Observation $i) 'INPUT_LEASE_CLOSED_ROLLBACK_VERIFIED'
+$i.input_ma='900';$caught=$false;try{Assert-Input $i}catch{$caught=$true};if(!$caught){throw 'high rollback accepted'}
+$i.input_ma='0';$i.fault='1';$caught=$false;try{Assert-Input $i}catch{$caught=$true};if(!$caught){throw 'rollback fault accepted'}
+$src=@{version='1';enabled='1';scope='raw_status_not_permission';valid='1';match='1';path='0';id_valid='1';watching='0';cnfg12_valid='1';wired_ok='1';st1='2f';sysmsg='00';bc='82';cc0='00';cc1='08';pd0='00';pd1='00';hw='03';fw='01';uic_mask='04';cc_mask='20';pd_mask='1c';vdm_mask='ff';cnfg12='60';int_ok='df';dtls00='e0'}
+Check (Source-Observation $src) 'NO_COHERENT_SOURCE_PATH'
+$src.path='1';$src.cc0='51';$src.cc1='00';Check (Source-Observation $src) 'CDP_COHERENT_CLASS_NOT_PERMISSION'
+$src.path='2';$src.bc='81';$src.cc0='61';Check (Source-Observation $src) 'HIGH_RP_SDP_CLASS_NOT_PERMISSION'
+$src.wired_ok='0';Check (Source-Observation $src) 'WIRED_PHYSICAL_GUARD_BLOCKED'
+$src.match='0';Check (Source-Observation $src) 'SOURCE_SNAPSHOT_MISMATCH'
+$src.valid='0';Check (Source-Observation $src) 'SOURCE_READ_UNAVAILABLE'
+'PASS P1552 actual source status interpretation, input/rollback and inherited passive smoke mocks'
