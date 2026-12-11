@@ -27,4 +27,5 @@ check(process.platform==='win32'?'powershell.exe':'pwsh',['-NoProfile','-Executi
 check(process.execPath,['tools/test-p1559-firmware.mjs']);
 check(process.platform==='win32'?'powershell.exe':'pwsh',['-NoProfile','-ExecutionPolicy','Bypass','-File','tools/test-s9-rev1560-auto.ps1']);
 check(process.platform==='win32'?'powershell.exe':'pwsh',['-NoProfile','-ExecutionPolicy','Bypass','-File','tools/test-s9-rev1561-auto.ps1']);
-console.log('PASS P1561 installer guard and host mocks (native and device validation separate)');
+check(process.platform==='win32'?'powershell.exe':'pwsh',['-NoProfile','-ExecutionPolicy','Bypass','-File','tools/test-s9-rev1562-auto.ps1']);
+console.log('PASS P1562 installer guard and host mocks (native and device validation separate)');

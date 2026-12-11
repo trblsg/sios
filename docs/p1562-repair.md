@@ -1,0 +1,4 @@
+# P1562 / Rev15.2.42
+Installer fix/s9-p1562-installer, kernel s9/p15-2-42-poster-cache. Replace c61=1 with c62=1, 280 packed bytes. metal=true fps=false tweaks=true time_limit=0 SYSTEM.
+GNSS OFF 30s/40s freshness, unchanged active no-fix 4s/7s freshness, immediate transitions/errors/fixes. Preserve firmware, actual location delivery and UFS guards. CCCTRL read-only request2/3 isolated transaction, retained quarantine, no charge raise. Scoped kernel fault PC/FAR and bounded P11/P12/MPS observations, no crash swallowing or speculative MPS changes. Actual Mesa route marker and binary symbol gate; no zero-copy. Poster-specific fast sampler. Target450s uptime if safe, hot watch at65C, unchanged thermal stop. No manual optical/replug.
+Run powershell -ExecutionPolicy Bypass -File .\s9-rev1562-auto.ps1 -Port COM125. Return serial.log and poster-cache.json. Native/device validation separate.
