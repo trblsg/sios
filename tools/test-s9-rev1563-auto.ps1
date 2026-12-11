@@ -1,0 +1,156 @@
+#requires -Version 5.1
+$ErrorActionPreference='Stop'
+$tokens=$null;$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 's9-rev1563-auto.ps1'),[ref]$tokens,[ref]$errors)
+if($errors.Count){throw ($errors|Out-String)}
+foreach($f in $ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst]},$false)){. ([scriptblock]::Create($f.Extent.Text))}
+function Check($a,$z){if([string]$a -cne [string]$z){throw "expected $z got $a"}}
+$t=@{big='62000';little='61000';gpu='61000';battery='35';age_ms='600';valid='1';state='0';sample='26000000'}
+Check (Get-CoolStop $t) ''
+foreach($k in @('big','little','gpu','battery')){
+ $z=$t.Clone();$z[$k]=@{big=70000;little=68000;gpu=70000;battery=42}[$k];Check (Get-CoolStop $z) 'THERMAL_LIMIT'
+}
+$z=$t.Clone();$z.age_ms='2001';Check (Get-CoolStop $z) 'INVALID_OR_STALE_TMU'
+$z=$t.Clone();$z.valid='0';Check (Get-CoolStop $z) 'INVALID_OR_STALE_TMU'
+$z=$t.Clone();$z.state='3';Check (Get-CoolStop $z) 'THERMAL_LIMIT'
+$z=$t.Clone();$z.sample='52000000';$z.big='64000';Check (Get-CoolStop $z $t) 'RAPID_RISE'
+$g=@{fault='0';wake_failed='0';active='1';domain='0';safe='0';mode='3';auto='0';limit='24';gates='1';jobs='0';off_ms='1000'}
+Assert-GpuObserved $g
+$g.domain='1';$g.safe='1';$g.jobs='1';Assert-GpuObserved $g
+$g.active='0';$g.mode='2';$g.auto='1';Assert-GpuObserved $g
+$g.fault='1';$caught=$false;try{Assert-GpuObserved $g}catch{$caught=$true};if(!$caught){throw 'GPU fault not stopped'}
+$scriptText=Get-Content (Join-Path $PSScriptRoot 's9-rev1563-auto.ps1') -Raw
+if($scriptText -match 'sysctl kern\.hakios\.[^"\r\n]+=' -or $scriptText -match 'Send-Navigation|Set-Once'){throw 'unexpected device write/navigation'}
+# Initial receive-only settle is required before first thermal command.
+if($scriptText -notmatch '\.Open\(\)\s+Receive-Startup\s+\$script:lastTemp=Read-Temperature'){throw 'missing serial settle'}
+if($scriptText -notmatch '\$timeout=if\(\$first\)\{5000\}else\{2000\}'){throw 'first read deadline'}
+if(([regex]::Matches($scriptText,'\$script:sp\.Write\(')).Count -ne 1){throw 'unexpected extra serial command path'}
+foreach($hint in @('NO_SERIAL_RX','NO_RX_AFTER_REQUEST','RX_WITHOUT_MATCHED_REPLY')){if(!$scriptText.Contains($hint)){throw "missing $hint"}}
+'PASS P1546 read-only smoke, cold/heat/slope guards and active/OFF GPU observation'
+# Replay the exact captured 127-character PuTTY buffer with the
+# source-defined usbacm_line_feed semantics (DEL removes a byte).
+function Invoke-LineModel([string]$Initial,[string]$Bytes){
+ $line=$Initial;$commands=@()
+ foreach($ch in $Bytes.ToCharArray()){
+  $b=[int]$ch
+  if($b -eq 10 -or $b -eq 13){if($line.Length){$commands+=@($line);$line=''};continue}
+  if($b -eq 8 -or $b -eq 127){if($line.Length){$line=$line.Substring(0,$line.Length-1)};continue}
+  if($b -ge 32 -and $b -le 126 -and $line.Length -lt 127){$line+=$ch}
+ }
+ return $commands
+}
+$stale=('PuTTY'*26).Substring(0,127)
+$cmd='sysctl kern.hakios.p1530_temperature'
+Check (Invoke-LineModel $stale ($cmd+[char]10)) $stale
+$wire=New-ReadCommand 'p1530_temperature' $true
+Check $wire.Length (128+$cmd.Length+1)
+foreach($pending in @('', 'return', 'sysctl kern.hakios.p1541_floor_auto=183', $stale)){
+ $out=@(Invoke-LineModel $pending $wire)
+ Check $out.Count 1
+ Check $out[0] $cmd
+}
+Check (New-ReadCommand 'p1546_revision' $false) ("sysctl kern.hakios.p1546_revision"+[char]10)
+'PASS P1546 startup drain, single request and bounded transport diagnostics'
+$g.fault='0';$g.active='1';$g.mode='3';$g.auto='0';$g.limit='23';Assert-GpuObserved $g
+$g.limit='0';$caught=$false;try{Assert-GpuObserved $g}catch{$caught=$true};if(!$caught){throw 'zero budget accepted'}
+$l=@{enabled=1;job_fail_boot=0;wake_fail_boot=0;sessions=2;closed_ms=35001;closed_gates=1;closed_off_ms=27814;last_clean=1;stop=0;stop_mask=0;active=1;madvise_unlocked=100}
+Assert-GpuLifecycle $l
+$l.closed_gates=25;$caught=$false;try{Assert-GpuLifecycle $l}catch{$caught=$true};if(!$caught){throw 'cumulative budget accepted'}
+$l.closed_gates=1;$l.job_fail_boot=1;$caught=$false;try{Assert-GpuLifecycle $l}catch{$caught=$true};if(!$caught){throw 'boot job fault accepted'}
+$c=@{version='1';enabled='1';raise_writes='0';enable_writes='0';seq='4';at='100';age_ms='100';epoch='1';valid='1';cc_valid='1';temp_valid='1';host='1';state='1';input_ma='500';charge_ma='450';rp_ma='0';cdp_preview='900';stable='3';guard='1024';action='1';result='4';writes='2';verified='2';errors='0';kicks='2';downs='0';offs='0';flags='0';session='1';source='2';bc='82';charging_s='15'}
+Assert-Charger $c
+$c.bc='85';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'unknown source CDP preview accepted'}
+$c.cdp_preview='0';$c.stable='0';$c.source='4';$c.input_ma='475';$c.downs='1';$c.writes='3';$c.verified='3';Assert-Charger $c
+$c.raise_writes='1';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'raise accepted'}
+$c.raise_writes='0';$c.state='11';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'expired WDT accepted'}
+$c.state='1';$c.errors='1';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'error accepted'}
+$c.errors='0';$c.flags='16';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'terminal accepted'}
+$c.flags='64';$c.offs='1';$c.writes='4';$c.verified='4';$caught=$false;try{Assert-Charger $c}catch{$caught=$true};if(!$caught){throw 'protective off did not stop'}
+$f=@{state='2';mode='1';transition='1';dvfs_error='0';cur='949000';reason='0';seq='1'}
+Assert-Floor $f
+$f.state='3';Assert-Floor $f
+$f.state='5';$f.cur='1053000';$f.transition='0';Assert-Floor $f
+$f.state='6';$caught=$false;try{Assert-Floor $f}catch{$caught=$true};if(!$caught){throw 'unresolved restore accepted'}
+$f.state='5';$f.dvfs_error='1';$caught=$false;try{Assert-Floor $f}catch{$caught=$true};if(!$caught){throw 'floor error accepted'}
+Check (Wifi-Coverage @{on='1';linked='0';epoch='2'}) 'NOT_ELIGIBLE_WIFI_ON'
+Check (Wifi-Coverage @{on='0';linked='0';epoch='2'} @{on='0';linked='0';epoch='3'}) 'NOT_ELIGIBLE_WIFI_CHANGED'
+Check (Wifi-Coverage @{on='0';linked='0';epoch='2'} @{on='0';linked='0';epoch='2'}) 'OFF_OBSERVED'
+$i=@{version='1';enabled='1';scope='qualified_source_lease';age_ms='100';guard='260';input_ma='500';stable='0';attempted='0';active='0';raised='0';rollback_attempted='0';rollback_verified='0';fault='0'}
+Assert-Input $i
+Check (Input-Observation $i) 'BLOCKED_CC_NOT_COHERENT'
+$i.guard='0';$i.input_ma='900';$i.stable='3';$i.attempted='1';$i.active='1';$i.raised='1';Assert-Input $i
+Check (Input-Observation $i) 'INPUT_900_REGISTER_VERIFIED'
+$i.age_ms='1501';$caught=$false;try{Assert-Input $i}catch{$caught=$true};if(!$caught){throw 'stale monitor accepted'}
+$i.age_ms='100';$i.active='0';$i.rollback_attempted='1';$i.rollback_verified='1';$i.input_ma='475';$i.guard='512';Assert-Input $i
+Check (Input-Observation $i) 'INPUT_LEASE_CLOSED_ROLLBACK_VERIFIED'
+$i.input_ma='900';$caught=$false;try{Assert-Input $i}catch{$caught=$true};if(!$caught){throw 'high rollback accepted'}
+$i.input_ma='0';$i.fault='1';$caught=$false;try{Assert-Input $i}catch{$caught=$true};if(!$caught){throw 'rollback fault accepted'}
+$src=@{version='1';enabled='1';scope='raw_status_not_permission';valid='1';match='1';path='0';id_valid='1';watching='0';cnfg12_valid='1';wired_ok='1';st1='2f';sysmsg='00';bc='82';cc0='00';cc1='08';pd0='00';pd1='00';hw='03';fw='01';uic_mask='04';cc_mask='20';pd_mask='1c';vdm_mask='ff';cnfg12='60';int_ok='df';dtls00='e0'}
+Check (Source-Observation $src) 'NO_COHERENT_SOURCE_PATH'
+$src.path='1';$src.cc0='51';$src.cc1='00';Check (Source-Observation $src) 'CDP_COHERENT_CLASS_NOT_PERMISSION'
+$src.path='2';$src.bc='81';$src.cc0='61';Check (Source-Observation $src) 'HIGH_RP_SDP_CLASS_NOT_PERMISSION'
+$src.wired_ok='0';Check (Source-Observation $src) 'WIRED_PHYSICAL_GUARD_BLOCKED'
+$src.match='0';Check (Source-Observation $src) 'SOURCE_SNAPSHOT_MISMATCH'
+$src.valid='0';Check (Source-Observation $src) 'SOURCE_READ_UNAVAILABLE'
+$life=@{version='1';scope='raw_status_and_owned_latch';seen='1';blocked='0';sysmsg='05';pdmsg='00';changes='0';hardreset_edges='0';por_edges='0';invalid='0';irq_identity='1';irq_block='0';irq_gen='2';irq_valid='1';irq_uic_or='40';irq_cc_or='00';irq_pd_or='00';irq_por='0';irq_hardreset='0';initial_por='1'}
+Check (Lifecycle-Observation $life) 'LATCH_OBSERVED_NOT_SOURCE_PERMISSION'
+$life.irq_identity='0';Check (Lifecycle-Observation $life) 'IRQ_LATCH_COVERAGE_UNAVAILABLE'
+$life.irq_identity='1';$life.irq_block='1';$life.pdmsg='19';Check (Lifecycle-Observation $life) 'SOURCE_LIFECYCLE_BLOCKED'
+$irq=Parse-Fields 'version=1 page=0 observed=1 scope=latch_not_live_fault rows=0:1:100:0:1:1:8:1:845100:2f0582:00080007'
+Validate-Retained $irq 'latch_not_live_fault' 0
+$ext=Parse-Fields 'version=1 page=0 count=4 dropped=0 scope=extent_not_ownership rows=129:3:18:9275420:16384:0:14308:1'
+Validate-Retained $ext 'extent_not_ownership' 0
+$caller=Parse-Fields 'version=1 page=0 count=4 sid=129 gen=3 pid=18 valid=1 flags=1 prot=3 max=3 frames=1 scope=producer_report_not_seal rows=QuartzCore:102030'
+Validate-Retained $caller 'producer_report_not_seal' 0
+$caller.frames='4';$caught=$false;try{Validate-Retained $caller 'producer_report_not_seal' 0}catch{$caught=$true};if(!$caught){throw 'caller bounds not enforced'}
+if($scriptText -match 'p1554_producer_publish'){throw 'host must never publish'}
+$vm=Parse-Fields 'version=1 page=0 count=1 scope=vm_region_not_ownership rows=129:1:1:32:2:9289728:0:14308:0:3:3:1:2:1:0:0:0:0 diag=129:0:0:12:1:1:9275420:0:0:12:1:1:9275420'
+Validate-Retained $vm 'vm_region_not_ownership' 0
+$mag=Parse-Fields 'version=1 used=0 admitted=0 restored=0 block=4 owned=0 fault=0 applied=20 scope=one_off_only_pilot'
+Check (Mag-Observation $mag) 'NO_OFF_PILOT_OBSERVED'
+$mag.used='1';$mag.admitted='1';$mag.owned='1';$mag.applied='200';Check (Mag-Observation $mag) 'OFF_PILOT_ACK_OBSERVED'
+$mag.restored='1';$mag.owned='0';$mag.applied='20';Check (Mag-Observation $mag) 'STOCK_RESTORE_ACK_OBSERVED'
+$mag.fault='1';$caught=$false;try{Mag-Observation $mag}catch{$caught=$true};if(!$caught){throw 'MAG fault not stopped'}
+'PASS P1555 VM region and bounded OFF MAG report mocks'
+
+$vm=Parse-Fields 'version=1 page=0 count=1 scope=vm_region_not_ownership rows=129:1:1:32:3:0:0:0:0:0:0:0:0:0:0:0:0:0 diag=129:0:0:12:1:2:9275420:0:0:12:1:2:9275420'
+Validate-Retained $vm 'vm_region_not_ownership' 0
+$vm.diag='129:0:0:12:1:9:9275420:0:0:12:1:2:9275420';$caught=$false;try{Validate-Retained $vm 'vm_region_not_ownership' 0}catch{$caught=$true};if(!$caught){throw 'VM budget accepted'}
+foreach($k in @('p1556_revision','p1556_profile','p1556_input_stats','p152_ufs_latency_stats','p1528_ufs_wait0','p1534_floor_io','p1540_floor_timing')){if(!$scriptText.Contains($k)){throw "missing $k"}}
+'PASS P1556 read-only lifecycle/VM span/UFS report mocks'
+
+$leaf=Parse-Fields 'version=1 page=0 count=1 sid=195 gen=1 pre=2 post=2 pre_rel=1 post_rel=2 scope=leaf_attrs_not_ownership rows=0:0:0:16384:0:0:0:3:7:42:2:1:0:0:0,0:1:16384:4096:0:12288:0:3:7:42:2:1:0:0:0,1:0:0:16384:0:0:0:3:7:42:2:1:0:0:0,1:1:16384:4096:0:12288:0:3:7:42:2:1:0:0:0'
+Validate-Retained $leaf 'leaf_attrs_not_ownership' 0
+$leaf.pre='1';$caught=$false;try{Validate-Retained $leaf 'leaf_attrs_not_ownership' 0}catch{$caught=$true};if(!$caught){throw 'leaf count not enforced'}
+foreach($k in @('p1557_revision','p1557_profile','p1557_cc_handoff','p1557_cc_audit','p1557_leaf')){if(!$scriptText.Contains($k)){throw "missing $k"}}
+$empty=Parse-Fields 'version=1 page=0 count=1 sid=195 gen=1 birth_at=100 pre=0 post=0 pre_rel=0 post_rel=0 scope=leaf_attrs_not_ownership rows=-'
+Validate-Retained $empty 'leaf_attrs_not_ownership' 0
+'PASS P1557 read-only handoff/leaf/paired thread reporting'
+
+$empty.pre_rel='3';$caught=$false;try{Validate-Retained $empty 'leaf_attrs_not_ownership' 0}catch{$caught=$true};if(!$caught){throw 'invalid object relation accepted'}
+foreach($k in @('p1558_revision','p1558_profile','p1558_cc_reason','gnssStatusRows','hidDispatchRows','wrapEntryRows')){if(!$scriptText.Contains($k)){throw "missing $k"}}
+'PASS P1558 audit reason, object token relation and GNSS/HID summaries'
+
+foreach($k in @('p1560_revision','p1560_profile','p1559_cc_battery','gnssFwRows','ccBatteryFirst','ccBatteryLast')){if(!$scriptText.Contains($k)){throw "missing $k"}}
+'PASS P1559 firmware presence and early battery audit reporting'
+
+foreach($k in @('ccAuditFirst','evidencePhase','evidenceBudgetEnd','posterRows','gnssSessionRows','irqHistoryLast')){if(!$scriptText.Contains($k)){throw "missing $k"}}
+if($scriptText.IndexOf('$script:report.evidencePhase') -ge $scriptText.IndexOf('while($script:clock.ElapsedMilliseconds -lt 1000*$Seconds)')){throw 'retained evidence not before smoke loop'}
+if($scriptText.IndexOf('$script:report.ccAuditFirst') -ge $scriptText.IndexOf('while($script:clock.ElapsedMilliseconds -lt 1000*$Seconds)')){throw 'CC audit not captured early'}
+'PASS P1560 early retained evidence and stopped-thermal serial summaries'
+
+foreach($k in @('p1561_revision','p1561_profile','ccTransactionRows','gnssIoRows','drmDenyRows','lateWindowObserved','Get-ObservationSeconds')){if(!$scriptText.Contains($k)){throw "missing $k"}}
+$obsAst=[System.Management.Automation.Language.Parser]::ParseInput($scriptText,[ref]$null,[ref]$null)
+$obsFn=$obsAst.Find({param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Get-ObservationSeconds'},$true)
+. ([scriptblock]::Create($obsFn.Extent.Text))
+if((Get-ObservationSeconds 3718000000 3000 260 $false) -ne 310){throw 'late observation floor'}
+if((Get-ObservationSeconds 520000000 3000 260 $false) -ne 420){throw 'early boot extension'}
+if((Get-ObservationSeconds 520000000 3000 60 $true) -ne 60){throw 'explicit duration override'}
+'PASS P1561 bounded boot-age observation and transaction evidence'
+
+foreach($k in @('p1562_revision','p1562_profile','drmRouteRows','posterFaultRows','posterMpsRows','cacheCadenceRows','hotWatchSamples')){if(!$scriptText.Contains($k)){throw "missing $k"}}
+'PASS P1562 retains fault, cache and actual DRM route evidence even on thermal stop'
+
+foreach($k in @('p1563_revision','p1563_profile','p1563_window','p12711_ro_stats','p12712_backing','windowDuring','scheduledWatchSamples','p1563-poster-exception:','cacheReasonRows','attachRows','floorMid','drmBackingMid')){if(!$scriptText.Contains($k)){throw "missing $k"}}
+if($scriptText.IndexOf('$script:report.drmBackingFirst') -ge $scriptText.IndexOf('while($script:clock.ElapsedMilliseconds -lt 1000*$Seconds)')){throw 'DRM retained evidence not early'}
+'PASS P1563 scheduled thermal watch and retained pre-burst evidence'
