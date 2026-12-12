@@ -1,6 +1,6 @@
 // Execute the real installer shell fragments, without a firmware build.
 import {readFileSync,mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
-import {spawnSync} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {resolve} from 'node:path';
 const workflow=readFileSync('.github/workflows/s9-installer.yml','utf8').replace(/\r/g,'');
@@ -16,15 +16,41 @@ const last=workflow.indexOf('      - name: Work space on /mnt',first);
 assert(first>=0&&last>first);
 const budget=workflow.slice(first,last);
 let tests=0;
+const independent=[];
 function check(fragment,boot,kernel,metal,ok,marker){
-    const r=spawnSync(bash,['-eu','-o','pipefail','-s'],{input:fragment,encoding:'utf8',
-        env:{...process.env,BOOT_ARGS:boot,KERNEL_REF:kernel,METAL_ARGS:metal,FPS_ARGS:'fps_log=1',W:resolve('tools','nonexistent-p1273-test-root').replaceAll('\\','/')}});
-    if(r.error)throw r.error;
-    const out=r.stdout+r.stderr;
-    assert.equal(r.status===0,ok,out);
-    assert(out.includes(marker),out);
-    console.log('PASS',marker||'legacy opt-out');
-    tests++;
+    independent.push({fragment,boot,kernel,metal,ok,marker});
+}
+// Pure budget/guard cases use no shared writable tree. Keep each real bash
+// invocation and assertion, but bound concurrency so Windows verification
+// does not run into the fixed tool deadline. Stateful lock cases stay serial.
+async function runIndependent(){
+    let next=0;
+    const results=new Array(independent.length);
+    async function worker(){
+        while(next<independent.length){
+            const i=next++, {fragment,boot,kernel,metal,ok,marker}=independent[i];
+            results[i]=await new Promise((resolveResult,reject)=>{
+                const child=spawn(bash,['-eu','-o','pipefail','-s'],{
+                    env:{...process.env,BOOT_ARGS:boot,KERNEL_REF:kernel,METAL_ARGS:metal,FPS_ARGS:'fps_log=1',W:resolve('tools','nonexistent-p1273-test-root').replaceAll('\\','/')}});
+                let stdout='',stderr='';
+                child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8');
+                child.stdout.on('data',s=>stdout+=s);child.stderr.on('data',s=>stderr+=s);
+                child.once('error',reject);
+                child.stdin.on('error',e=>{if(e.code!=='EPIPE')reject(e);});
+                child.once('close',(status,signal)=>resolveResult({status,signal,stdout,stderr,ok,marker}));
+                child.stdin.end(fragment);
+            });
+        }
+    }
+    await Promise.all(Array.from({length:4},()=>worker()));
+    for(const {status,signal,stdout,stderr,ok,marker} of results){
+        const out=stdout+stderr;
+        assert.equal(signal,null,out);
+        assert.equal(status===0,ok,out);
+        assert(out.includes(marker),out);
+        console.log('PASS',marker||'legacy opt-out');
+        tests++;
+    }
 }
 const metal='metal=2 camtl=0';
 check(budget,args,ref,metal,true,'169 / 280 bytes');
@@ -395,6 +421,7 @@ check(guard,p545+' p127545_panel=1',ref,metal,false,'forbids boot-time control')
 check(guard,p545,ref,metal,false,'paired source missing');
 assert(workflow.includes('P127545 native linked $d kernel markers verified'));
 assert(workflow.includes('P127545 native linked EFI marker verified'));
+await runIndependent();
 // Execute the actual source-lock shell block with synthetic git identities.
 // Only the test-created scratch directory is removed.
 const lockStart=workflow.indexOf('          if [ "$p12754_seen" = 1 ] && [ "$p12754_revision" = 6 ]; then');
@@ -447,7 +474,7 @@ try{
     const profileDir=resolve(temp,'k/profiles');mkdirSync(profileDir,{recursive:true});
     const config='xnu_fork https://github.com/trblsg/xnu.git\nfork_branch s9/p1271462-sleep-guard\nfork_commit '+X+'\n';
     writeFileSync(resolve(profileDir,'ios-16.5.conf'),config);
-    const xShim='curl() { printf "network stub\\n"; }\ngit() { printf "%s\\n" "$MOCK_BLOB"; }\nnode() { :; }\nc++() { printf "#!/bin/sh\\nexit 0\\n" > "$W/p1271462-guard"; chmod +x "$W/p1271462-guard"; }\ncc() { while [ "$#" -gt 1 ] && [ "$1" != -o ]; do shift; done; [ "$1" = -o ] || return 1; shift; printf "#!/bin/sh\\nexit 0\\n" > "$1"; chmod +x "$1"; }\n';
+    const xShim='curl() { printf "network stub\\n"; }\ngit() { printf "%s\\n" "$MOCK_BLOB"; }\np1566_mock_post=0\npython3() { [ "$#" = 5 ] && [ "$1" = -c ] && [ "$3" = "$W/k/xnu/p125-timer-observer.py" ] && [ "$4" = "$W/p1566-sched.c" ] && [ "$5" = "$W/p1566-sched-after-p125.c" ] || return 1; p1566_mock_post=1; }\nnode() { if [ "$1" = "$W/k/tools/tests/test-p1566-scheduler-fixture.mjs" ]; then [ "$p1566_mock_post" = 1 ] && [ "$#" = 3 ] && [ "$2" = "$W/p1566-sched.c" ] && [ "$3" = "$W/p1566-sched-after-p125.c" ] || return 1; printf "P1566 composed source mock verified\\n"; fi; }\nc++() { printf "#!/bin/sh\\nexit 0\\n" > "$W/p1271462-guard"; chmod +x "$W/p1271462-guard"; }\ncc() { while [ "$#" -gt 1 ] && [ "$1" != -o ]; do shift; done; [ "$1" = -o ] || return 1; shift; printf "#!/bin/sh\\nexit 0\\n" > "$1"; chmod +x "$1"; }\n';
     function checkX(label,env,ok,marker){
         const r=spawnSync(bash,['-eu','-o','pipefail','-s'],{input:xShim+xBlock,encoding:'utf8',env:{...process.env,W,p1279_seen:'1',MOCK_BLOB:blob,...env}});
         if(r.error)throw r.error;
@@ -457,6 +484,7 @@ try{
     checkX('Rev1462 missing XNU lock',{},false,'missing Rev1462 XNU source lock');
     writeFileSync(resolve(lockDir,'p1271462-xnu.sha'),X+'\n');
     checkX('Rev1462 exact XNU pair',{},true,'paired XNU source lock verified');
+    checkX('P1566 P125 before scheduler fixture',{},true,'P1566 composed source mock verified');
     checkX('Rev1462 rejects framebuffer drift',{MOCK_BLOB:wrong},false,'native framebuffer blob mismatch');
     writeFileSync(resolve(profileDir,'ios-16.5.conf'),config.replace(X,wrong));
     checkX('Rev1462 rejects XNU SHA drift',{},false,'XNU profile mismatch');
