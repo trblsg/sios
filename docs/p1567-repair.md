@@ -1,0 +1,4 @@
+# P1567 Rev15.2.47
+Installer fix/s9-p1567-installer; kernel s9/p15-2-47-account-rebase. Replace c66=1 with c67=1, packed 280 bytes, metal=true fps=false tweaks=true time_limit=0 SYSTEM.
+Recoverable owner-local accounting with remote generation invalidation, conservative foreground bound, per-core reasons and seen mask, scheduler shadow coverage; earlier point priority evidence. Mirror reserves later cool budget, actual one sample; per-kind WAIT_BO outcome/generation diagnostics; GNSS legacy3s OR healthy4s, OFF30s. WDT exact transition fixture and same-worker raw refusal/fault evidence only; no forced kick under contradictory CC, no charge increase, no terminal restart. P125 then P1566 strict composed scheduler overlay unchanged. 
+Run powershell -ExecutionPolicy Bypass -File .\s9-rev1567-auto.ps1 -Port COM125. Return serial.log and account-rebase.json. Start new workflow, no manual interaction. Native build/device validation separate.
