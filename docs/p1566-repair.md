@@ -1,0 +1,4 @@
+# P1566 / Rev15.2.46
+Installer fix/s9-p1566-installer, kernel s9/p15-2-46-background-qos. Replace c65=1 with c66=1 (280 packed bytes), metal=true fps=false tweaks=true time_limit=0 SYSTEM.
+Actual kernel low-priority scheduler-state accounting, per-CPU foreground rate input with fail-open guards and 3 valid windows; keep full load for floor/UFS/thermal. Pinned scheduler shadow only, remote priority conservative update, no migration/park. Poster/runningboardd point priority snapshots, fix hot mirror ticket defer, observe existing GPU wait and cache counters, vendor CC source review. No mirror fast path, no completion page/skip sync, no charging config writes. Keep prior dual cap, GNSS and safety.
+Run powershell -ExecutionPolicy Bypass -File .\s9-rev1566-auto.ps1 -Port COM125. Return serial.log and background-qos.json. No manual interaction. Native/device validation separate.
