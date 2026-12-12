@@ -1,0 +1,4 @@
+# P1565 / Rev15.2.45
+Installer fix/s9-p1565-installer, kernel s9/p15-2-45-poster-mirror. Replace c64=1 with c65=1 (280 packed bytes). metal=true fps=false tweaks=true time_limit=0 SYSTEM.
+Dual BIG962/LITTLE1053 ceiling boot315–380s; exact eight Poster names, common readonly validated plugin inode advisory lock early20–90s/late315–380s with80/400ms nominal acquisition and late extension cold-open stagger10–70ms. Preserve ordinary fallback, no permission or launchd modifications. One cool early read-only mirror sample qualification; do not enable direct GPU fill or wrapped import. CCStat counts and retained boot write witness using existing reads; no charge raise or new CC operations. Keep P1564 GNSS, floor, GPU and WDT/thermal protections.
+Run powershell -ExecutionPolicy Bypass -File .\s9-rev1565-auto.ps1 -Port COM125. Return serial.log and poster-mirror.json. No manual interaction. Native build/device validation separate.
