@@ -1,0 +1,4 @@
+# P1568 Rev15.2.48
+Installer fix/s9-p1568-installer; kernel s9/p15-2-48-charger-protect. Replace c67=1 with c68=1, packed 280 bytes, metal=true fps=false tweaks=true time_limit=0 SYSTEM.
+Qualified lower-only inherited charger protection independent of CC grant, verified 475/450 targets, no forced kick/rearm, fresh PD hardreset veto, raw early handoff and passive CC observation. Persistent contradictory CC/PD may still stop WDT. CPU bracket conservative foreground bound and shadow refusal counters, private BO kernel lock fast path (not syscall skip), retain existing GNSS/mirror/floor and all safety guards.
+Run powershell -ExecutionPolicy Bypass -File .\s9-rev1568-auto.ps1 -Port COM125. Return serial.log and charger-protect.json. New workflow, no manual interaction. Native/device validation separate.
