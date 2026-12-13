@@ -1,0 +1,7 @@
+# P1570 / 15.2.50 paired smoke
+
+Installer branch fix/s9-p1570-installer; kernel s9/p15-2-50-buck-contain, locked by tools/p1570-kernel.sha. Same c68=1 boot args as P1569; no added boot argument. Keep metal=true, fps=false, tweaks=true, time_limit=0, SYSTEM. New workflow run, not a rerun of an older pinned run.
+
+After native build passes, use tools/s9-rev1570-auto.ps1 from a safe, cool starting state, e.g. powershell -ExecutionPolicy Bypass -File .\s9-rev1570-auto.ps1 -Port COM125. Keep USB identity and cable stable. No host writes or navigation. Preserve serial.log and charger-protect.json. The exact revision 1570 is mandatory. The script retains P1569 evidence, plus buck/IRQ, early cap/loader, one-window rate comparison, upload-stage and GNSS error observations.
+
+Only the verified P1570 near-full owned buck-only state (CHG disabled, state 8, input 475 mA, no fault, fresh matching IRQ witness, bounded maintenance) permits continued host observation past protective off. All thermal, UFS, charger terminal, input rollback and GPU stop guards stay in effect. OBSERVED_SHORT_SMOKE_BUCK_ONLY_NOT_CHARGING is not a charge-current success. The lease is finite; no automatic CHG enable or PD recovery. If any guard stops the test, do not force a restart or bypass it. Return the device to a safe recovery state after observation. This experimental containment has mock verification only until native/device validation. P1569 branches remain available for rollback.
