@@ -1,5 +1,6 @@
 # P1586 / Rev15.2.66
 Paired workflow fix/s9-p1586-installer; kernel s9/p15-2-66-wait-audit; pinned tools/p1586-kernel.sha. Same c68 boot arguments as P1585, metal=true fps=false tweaks=true time_limit=0 SYSTEM (no extra boot arguments; 280-byte budget).
+Build hotfix: kernel 79aa3208a061bf469707127313b36dd0c5dd34ac uses the native XNU thread_block declaration, fixing the conflicting-types error. Use a fresh workflow run at the updated installer branch, not a rerun of the old pinned commit. Revision and boot args are unchanged.
 After successful build/flash run:
 powershell -ExecutionPolicy Bypass -File .\s9-rev1586-auto.ps1 -Port COM125
 
