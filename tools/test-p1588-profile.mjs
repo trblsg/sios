@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {parseProfile} from './p1588-profile.mjs';
+const u='a'.repeat(32),v='b'.repeat(32);
+const image='p1588-image: pid=42 identity=123 at=12 proc=locationd main=1000 main_size=1000 unslid=100 uuid='+u+' cache=4000 cache_size=3000 cache_uuid='+v+' cache_valid=1 scope=main_and_cache_only';
+const stack='p1588-stack: phase=1 snapshot=500 proc=locationd pid=42 identity=123 tid=3 at=100 code=4 n=2 repeat=2 flags=0 err=0 frames=1024,4128';
+const pc='p1588-pc: phase=1 at=500 pid=42 identity=123 tid=3 mode=1 pc=fffffff000001234 lr=fffffff000001000 n=2 cpus=3 scope=64byte_bin_representative_not_stack';
+const ipc='p1588-ipc: phase=1 snapshot=500 proc=locationd dir=1 id=99 sender=12 count=10 error=0 scope=send_or_dequeued_receive_result';
+const index={version:1,mains:[{uuid:u,base:'100',size:'1000',path:'locationd',starts:[32],symbols:[[32,'main_fn']]}],cache:{uuid:v,base:'10000',status:'INDEXED',images:[{base:'10100',size:'1000',path:'libxpc',starts:[32],symbols:[[32,'ipc_fn']]}]}};
+let r=parseProfile([image,stack,stack,stack.replace('snapshot=500','snapshot=600'),pc,ipc,stack.replace('n=2','n=3')],index);
+assert.equal(r.duplicates,1);assert.equal(r.malformed,1);
+assert.equal(r.stacks[0].resolved[0].symbol,'main_fn');assert.equal(r.stacks[0].resolved[1].symbol,'ipc_fn');
+assert.equal(r.pc[0].resolvedPC.confidence,'kernel_unslid');assert.equal(r.ipc[0].sender,'12');assert.match(r.folded,/ 2$/);
+r=parseProfile([image,stack.replace('identity=123','identity=124')],index);assert.equal(r.stacks[0].resolved[0].confidence,'no_unique_task_map');
+r=parseProfile([image,stack],{...index,cache:{...index.cache,uuid:u}});assert.equal(r.stacks[0].resolved[1].confidence,'cache_uuid_unmatched');
+r=parseProfile([image,image.replace('main=1000','main=2000'),stack],index);assert.equal(r.stacks[0].resolved[0].confidence,'no_unique_task_map');
+console.log('PASS P1588 parser identity, UUID, stack dedup, kernel address and IPC');
