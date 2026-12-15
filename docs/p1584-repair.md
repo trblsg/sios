@@ -1,0 +1,5 @@
+# P1584 / Rev15.2.64
+Paired workflow fix/s9-p1584-installer; kernel s9/p15-2-64-named-entry, pinned tools/p1584-kernel.sha. Same P1583 boot args c68=1, metal=true fps=false tweaks=true time_limit=0 SYSTEM.
+After native build/flash:
+powershell -ExecutionPolicy Bypass -File .\s9-rev1584-auto.ps1 -Port COM125
+Cool supervised Home Screen, no navigation or new device writes. Inspect p1584RefFirst/Mid and lifetimeWatch.reference84; p1584VmFirst/Mid and lifetimeWatch.vm84 (extract, object/cache-change nested, entry alloc, success/extract_fail); p1584ReclaimFirst/Mid and lifetimeWatch.reclaim84, p1584UnmapFirst/Mid and lifetimeWatch.mediumUnmap84, compare small and medium separately, check deferred pending/bytes/pressure/faults. p1584PosterThreadRows baseline/event coverage and unique-ID deltas; compare actual timestamps to SnapshotQueue registration. Preserve all prior cache and guard evidence. No memory-reference bypass, cache mode change, charger reset or raise. Native/device improvement unverified.
