@@ -1,0 +1,196 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import {fileURLToPath} from 'node:url';
+const schemas={
+ phase:'at phase previous scope',burst:'at event load scope',
+ 'pc-summary':'phase at span samples unstable dropped irq_seen kept idle scope',
+ pc:'phase at pid identity tid mode pc lr n cpus scope',
+ 'sys-total':'phase snapshot proc pid_first identity_first mixed calls returned cont errors sys_drop send send_drop recv recv_drop',
+ sys:'phase snapshot proc metric code name calls ret cont err enoent eagain timed cpu_ticks wall_ticks cpu_bad',
+ ipc:'phase snapshot proc dir id sender count error scope',
+ 'stack-summary':'phase snapshot proc ready reserved skip overhead_ticks scope',
+ stack:'phase snapshot proc pid identity tid at code n repeat flags err frames',
+ image:'pid identity at proc main main_size unslid uuid cache cache_size cache_uuid cache_valid scope',
+ module:'pid identity at base size unslid uuid module scope',
+ edge:'event at receiver identity sender id pre scope',
+ 'edge-summary':'event crossing before after unstable dropped scope',
+ path:'phase snapshot proc class calls scope',
+ hid:'at pid op numeric exact value scope',
+ main:'pid identity at proc main main_size unslid uuid scope',
+ 'cache-map':'pid identity at cache cache_size cache_uuid cache_valid scope',
+ 'user-cache':'pid at enabled calls eligible hit miss shadow mismatch bypass reason',
+ 'edge-group':'event crossing receiver sender pre count dropped scope',
+ username:'at pid enabled calls eligible hit miss confirmed refused observer low_uid other_uid contention reason',
+ event:'event at work load mask scope',
+ libinfo:'pid identity at valid l1 status scope',
+ registration:'pid at_us inserted skipped overflow scope',
+ backend:'pid at sampled root system mobile other nulls esrch othererr reason scope',
+ skeleton:'kept skipped legacy pre_errno post_errno same scope',
+ store:'at stage item valid errno open_errno mode mobile_owner mobile_group same changed fs protect_errno protect attr_errno attr scope',
+ fs:'phase snapshot proc code name calls errors denied unsupported invalid io scope',
+ early:'item exists errno open_errno mode mobile_owner mobile_group protect_errno protect attr_errno attr returned_errno returned_mask returned_valid returned_class scope',
+ bin:'phase snapshot category k0 k1 k2 k3 k4 k5 calls errors unsupported invalid noattr noent notty denied other scope',
+ 'bin-summary':'phase snapshot category calls printed omitted dropped scope',
+ scratch:'gate_errno gateclass mkdir_errno create_errno reopen_errno get_errno class dirclass strict_errno returned_errno bulk_errno strong_set_errno strong_create_errno cleanup scope',
+ 'wake-pc':'at wake load big_mc little_mc left scope',
+ stage:'at big little age_ms fresh big_khz little_khz big_mhz little_mhz big_load little_load floor_state floor_guard refs scope',
+ ufs:'at req native loader writes read_ticks write_ticks flags inflight last_io scope',
+ bus:'at sample valid mif int intcam cam disp aud scope',
+ 'idle-window':'slot at begin end closed reason scope',
+ 'idle-core':'slot cpu phys_valid phys wfi wfi_ticks irq timer_irq timer_service setpop scope',
+ 'cpu-burst':'at prior span ticks count shown scope',
+ 'cpu-top':'at pid proc ticks identity scope',
+ 'name-cache':'at calls reused scope',
+ 'hid-ready':'at pid client scope',
+ timer:'slot cpu idle queue running none early overdue lt100us lt500us lt1ms lt5ms ge5ms scope',
+ callback:'slot cpu layer func count scope',
+ 'callback-summary':'slot cpu layer count printed dropped scope',
+ cmu:'slot at error valid busc bus1 disp mif_pll ddrphy2x fsys0 scope',
+ 'gnss-wait':'saved scope',
+ hsi:'at pa calls bytes polls stop_polls ticks errors saved scope',
+ 'hsi-summary':'at dropped scope',
+ spi:'at calls bytes polls saved ticks errors scope',
+ 'idle-refuse':'slot at reasons scope',
+ 'idle-skip':'slot at reasons scope'
+};
+const hexKeys=new Set('pc lr cpus flags func pa main main_size unslid cache cache_size base size mask'.split(' '));
+const stringKeys=new Set('scope proc name module class op reason status'.split(' '));
+const h=x=>BigInt('0x'+x);
+const hex=x=>x.toString(16);
+const inRange=(a,b,s)=>a>=b&&a-b<s;
+const identity=r=>r.pid+':'+r.identity;
+function parseLine(line){
+ const m=line.match(/\bp(?:158[89]|159[012345678])-([a-z-]+):\s+(.*)$/);
+ if(!m||!schemas[m[1]])return null;
+ const kind=m[1],r={kind};
+ for(const field of m[2].trim().split(/\s+/)){
+  const p=field.indexOf('=');if(p<1)throw Error('bad field');
+  const k=field.slice(0,p),v=field.slice(p+1);
+  if(Object.hasOwn(r,k))throw Error('duplicate field');
+  if(!v||(!stringKeys.has(k)&&!(k==='frames'?/^[0-9a-f]+(?:,[0-9a-f]+)*$/i:k==='uuid'||k==='cache_uuid'?/^[0-9a-f]{32}$/i:hexKeys.has(k)?/^[0-9a-f]+$/i:/^-?\d+$/).test(v)))throw Error('bad value');
+  r[k]=v;
+ }
+ const keys=schemas[kind].split(' ');if(kind==='sys'&&Object.hasOwn(r,'esrch'))keys.push('esrch');
+ if(keys.some(k=>!Object.hasOwn(r,k))||Object.keys(r).length!==keys.length+1)throw Error('incomplete or extra fields');
+ if(kind==='stack'&&(r.frames.split(',').length!==Number(r.n)||Number(r.n)>10||Number(r.repeat)<1))throw Error('invalid frames');
+ if(kind==='pc'&&!['0','1'].includes(r.mode))throw Error('invalid mode');
+ return r;
+}
+function floorIndex(a,x,key=v=>v){let lo=0,hi=a.length;while(lo<hi){const mid=(lo+hi)>>1;if(key(a[mid])<=x)lo=mid+1;else hi=mid;}return lo-1;}
+function label(img,offset){
+ const off=Number(offset),starts=img.starts||[],symbols=[...(img.symbols||[]),...(img.exports||[])].sort((a,b)=>a[0]-b[0]);
+ const i=floorIndex(starts,off),j=floorIndex(symbols,off,v=>v[0]);
+ if(i>=0){const start=starts[i],s=floorIndex(symbols,start,v=>v[0]);return {image:img.path,offset:hex(offset),functionStart:hex(BigInt(start)+h(img.base)),symbol:s>=0&&symbols[s][0]===start?symbols[s][1]:'sub_'+hex(BigInt(start)+h(img.base)),confidence:'function_start'};}
+ return {image:img.path,offset:hex(offset),symbol:j>=0?symbols[j][1]:null,confidence:j>=0?'nearest_symbol_candidate':'image_only'};
+}
+export function parseProfile(lines,index=null){
+ const rows=[],seen=new Set();let malformed=0,duplicates=0;
+ for(const line of lines){try{const r=parseLine(line);if(!r)continue;const k=JSON.stringify(r);if(seen.has(k)){duplicates++;continue;}seen.add(k);rows.push(r);}catch{malformed++;}}
+ const by=k=>rows.filter(r=>r.kind===k);
+ const maps=new Map();
+ for(const r of by('image')){if(r.identity==='0')continue;const k=identity(r),old=maps.get(k);if(old===null)continue;if(old&&['main','main_size','unslid','uuid','cache','cache_size','cache_uuid','cache_valid'].some(f=>old[f]!==r[f]))maps.set(k,null);else maps.set(k,r);}
+ // Join the split main/cache witnesses independently. A corrupted or
+ // conflicting cache row never invalidates an otherwise exact main map.
+ function collect(kind,fields){
+  const result=new Map();
+  for(const r of by(kind)){
+   if(r.identity==='0')continue;
+   const k=identity(r),old=result.get(k);
+   if(old===null)continue;
+   if(old&&fields.some(f=>old[f]!==r[f]))result.set(k,null);else result.set(k,r);
+  }
+  return result;
+ }
+ const mainRows=collect('main',['main','main_size','unslid','uuid']);
+ const cacheRows=collect('cache-map',['cache','cache_size','cache_uuid','cache_valid']);
+ for(const k of new Set([...mainRows.keys(),...cacheRows.keys()])){
+  const a=mainRows.get(k),b=cacheRows.get(k);
+  maps.set(k,{main:'0',main_size:'0',unslid:'0',uuid:'0'.repeat(32),proc:'unknown',
+   cache:'0',cache_size:'0',cache_uuid:'0'.repeat(32),cache_valid:'0',...a,...b});
+ }
+ const ix=index?.version===1?index:null,cache=ix?.cache,imgs=cache?.images||[];
+ const commit=ix?.kernel?.commit;
+ const banners=[...new Set(lines.flatMap(l=>[...l.matchAll(/hakios_kver=\S*?-g([0-9a-f]{7,40})(?=\s|$)/g)].map(m=>m[1])))];
+ const kernel=commit&&banners.length===1&&commit.startsWith(banners[0])?ix.kernel:null;
+ const mods=new Map();
+ for(const m of by('module')){
+  const k=identity(m);if(!mods.has(k))mods.set(k,[]);mods.get(k).push(m);
+ }
+ function resolve(r,raw,kernelMode=false){
+  const a=h(raw);
+  if(kernelMode){
+   if(!kernel)return {address:raw,confidence:'kernel_unslid'};
+   const sec=(kernel.sections||[]).find(v=>inRange(a,h(v[2]),h(v[3])));
+   if(!sec)return {address:raw,confidence:'kernel_outside_exec'};
+   const i=floorIndex(kernel.symbols,a,v=>h(v[0]));
+   if(i>=0&&inRange(h(kernel.symbols[i][0]),h(sec[2]),h(sec[3])))return {address:raw,image:'XNU',symbol:kernel.symbols[i][1],offset:hex(a-h(kernel.symbols[i][0])),confidence:'kernel_nearest_symbol_candidate'};
+   return {address:raw,confidence:'kernel_no_symbol'};
+  }
+  const m=maps.get(identity(r));
+  if(m&&inRange(a,h(m.main),h(m.main_size))){
+   const off=a-h(m.main),c=(ix?.mains||[]).filter(i=>i.uuid===m.uuid&&i.base===m.unslid&&i.size===m.main_size);
+   return {address:raw,...(c.length===1?label(c[0],off):{image:m.proc,offset:hex(off),confidence:'runtime_main_only'})};
+  }
+  if(m&&m.cache_valid==='1'&&inRange(a,h(m.cache),h(m.cache_size))){
+   if(!cache||cache.uuid!==m.cache_uuid)return {address:raw,offset:hex(a-h(m.cache)),confidence:'cache_uuid_unmatched'};
+   const u=h(cache.base)+a-h(m.cache),i=floorIndex(imgs,u,v=>h(v.base));
+   if(i>=0&&inRange(u,h(imgs[i].base),h(imgs[i].size)))return {address:raw,unslid:hex(u),...label(imgs[i],u-h(imgs[i].base))};
+   return {address:raw,unslid:hex(u),confidence:'cache_image_unresolved'};
+  }
+  const candidates=(mods.get(identity(r))||[]).filter(v=>inRange(a,h(v.base),h(v.size)));
+  // No removal witness: repeated or overlapping mappings are deliberately
+  // refused, and a mapping must exist before the sample/dump timestamp.
+  if(candidates.length===1&&BigInt(candidates[0].at)<=BigInt(r.at)){
+   const v=candidates[0],off=a-h(v.base),matches=[...(ix?.mains||[]),...(ix?.modules||[])].filter(i=>i.uuid===v.uuid&&i.base===v.unslid&&i.size===v.size);
+   return {address:raw,...(matches.length===1?label(matches[0],off):{image:v.module,offset:hex(off),confidence:'runtime_module_candidate'}),moduleLifetime:'add_only_no_unload_witness'};
+  }
+  return {address:raw,confidence:candidates.length>1?'ambiguous_module_range':m?'outside_main_and_cache':'no_unique_task_map'};
+ }
+ // First-throw stack is materially different from the later abort stack.
+ // Refuse to infer an executable slide from a different PID. The optional
+ // same-boot shared-cache witness is explicitly weaker than a task map.
+ const uiModeThrows=[];
+ for(let j=0;j<lines.length&&uiModeThrows.length<4;j++){
+  const ex=lines[j].match(/backboardd\[(\d+):(\d+)\].*Terminating app due to uncaught exception .*NSNull applyUIMode:/);
+  if(!ex)continue;
+  const near=lines.slice(j+1,j+10),head=near.findIndex(l=>l.includes('First throw call stack:'));
+  const stack=head>=0?near[head+1]?.trim().match(/^\((0x[0-9a-f]+(?:\s+0x[0-9a-f]+){0,31})\)$/i):null;
+  if(!stack)continue;
+  const pid=ex[1],tid=ex[2],frames=stack[1].split(/\s+/).map(a=>a.slice(2));
+  const candidates=[...maps.entries()].filter(([k,v])=>v&&k.startsWith(pid+':')&&v.proc==='backboardd'&&v.main!=='0');
+  const prior=lines.slice(0,j).filter(l=>l.includes('p1590-main: pid='+pid+' '));
+  const unique=candidates.length===1&&prior.some(l=>l.includes('identity='+candidates[0][1].identity+' '))?candidates[0][1]:null;
+  const witness=lines.slice(j+1,j+48).map(l=>l.match(new RegExp('userabort: backboardd\\['+pid+'\\] aborts, shared cache slide 0x([0-9a-f]+)','i'))).find(Boolean);
+  const slide=witness?h(witness[1]):null;
+  const shared=kernel&&cache&&slide!==null&&[...maps.values()].some(m=>m&&m.cache_valid==='1'&&m.cache_uuid===cache.uuid&&h(m.cache)===h(cache.base)+slide);
+  const resolved=frames.map(raw=>{
+   if(unique)return {...resolve(unique,raw),provenance:'same_pid_prior_main_map'};
+   if(shared){
+    const a=h(raw),u=a-slide,i=floorIndex(imgs,u,v=>h(v.base));
+    if(i>=0&&inRange(u,h(imgs[i].base),h(imgs[i].size)))return {address:raw,unslid:hex(u),...label(imgs[i],u-h(imgs[i].base)),provenance:'same_boot_cache_slide_not_task_map'};
+   }
+   return {address:raw,confidence:'no_unique_task_map'};
+  });
+  const bb=unique?(ix?.mains||[]).filter(m=>m.uuid===unique.uuid&&m.base===unique.unslid&&m.size===unique.main_size&&m.p1597Callsites):[];
+  uiModeThrows.push({pid,tid,selector:'applyUIMode:',frames:resolved,callsiteWitness:bb.length===1?{uuid:bb[0].uuid,callsites:bb[0].p1597Callsites,functions:bb[0].p1597Functions,scope:'static_call_graph_not_receiver'}:null,scope:'first_throw_not_abort_stack'});
+ }
+ const stacks=by('stack').map(r=>({...r,resolved:r.frames.split(',').map(a=>resolve(r,a))}));
+ const pc=by('pc').map(r=>({...r,resolvedPC:resolve(r,r.pc,r.mode==='1'),resolvedLR:resolve(r,r.lr,r.mode==='1')}));
+ const unique=new Map();
+ for(const r of stacks){const k=[r.phase,r.pid,r.identity,r.tid,r.at,r.code,r.frames].join(':');const old=unique.get(k);if(!old||BigInt(r.repeat)>BigInt(old.repeat))unique.set(k,r);}
+ const folded=new Map();
+ const clean=s=>String(s).replace(/[;\r\n]/g,'_');
+ for(const r of unique.values()){
+  const key=[r.proc,'syscall_'+r.code,...r.resolved.slice().reverse().map(a=>clean((a.image||a.confidence)+':'+(a.confidence==='function_start'?a.symbol:a.offset||a.address)))].map(clean).join(';');
+  folded.set(key,(folded.get(key)||0n)+BigInt(r.repeat));
+ }
+ return {version:1,scope:'sampled_syscall_cpu_and_wall_irq_biased_pc_not_cpu_flame',indexStatus:cache?.status||'MISSING',malformed,duplicates,phases:by('phase'),bursts:by('burst'),images:by('image'),mainMaps:by('main'),cacheMaps:by('cache-map'),usernameCache:by('user-cache'),usernameTrial:by('username'),posterEvents:by('event'),libinfoPolicy:by('libinfo'),metalRegistration:by('registration'),nativeBackend:by('backend'),bootSkeleton:by('skeleton'),posterStore:by('store'),posterFs:by('fs'),earlyStore:by('early'),fsBins:by('bin'),fsCoverage:by('bin-summary'),classDScratch:by('scratch'),wakePc:by('wake-pc'),thermalStages:by('stage'),ufsStages:by('ufs'),busStages:by('bus'),idleWindows:by('idle-window'),idleCores:by('idle-core'),cpuBursts:by('cpu-burst'),cpuTop:by('cpu-top'),nameCache:by('name-cache'),hidReady:by('hid-ready'),uiModeThrows,timerReasons:by('timer'),timerCallbacks:by('callback').map(r=>({...r,resolved:resolve(r,r.func,true)})),timerCoverage:by('callback-summary'),cmuLeaves:by('cmu'),gnssWaiting:by('gnss-wait'),hsiBus:by('hsi'),hsiCoverage:by('hsi-summary'),spiBus:by('spi'),idleRefusals:by('idle-refuse'),idleSkipped:by('idle-skip'),edgeGroups:by('edge-group'),modules:by('module'),edges:by('edge'),edgeCoverage:by('edge-summary'),paths:by('path'),hid:by('hid'),kernelIndex:kernel?'COMMIT_MATCHED':'UNVERIFIED_OR_MISSING',totals:by('sys-total'),syscalls:by('sys'),ipc:by('ipc'),stackCoverage:by('stack-summary'),pcCoverage:by('pc-summary'),pc,stacks,folded:[...folded].map(([k,v])=>k+' '+v).join('\n')};
+}
+if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+ const [log,out,indexPath]=process.argv.slice(2);if(!log||!out)throw Error('usage: p1598-profile.mjs serial.log outdir [index.gz]');
+ let index=null,indexError=null;if(indexPath)try{index=JSON.parse(zlib.gunzipSync(fs.readFileSync(indexPath)));}catch(e){indexError=e.message;}
+ const r=parseProfile(fs.readFileSync(log,'utf8').split(/\r?\n/),index);const folded=r.folded;delete r.folded;r.indexError=indexError;
+ fs.writeFileSync(path.join(out,'cpu-profile.json'),JSON.stringify(r,null,2));fs.writeFileSync(path.join(out,'syscall-stacks.folded'),folded+(folded?'\n':''));
+ console.log('P1598 profile: syscall rows='+r.syscalls.length+' IPC='+r.ipc.length+' PC='+r.pc.length+' stacks='+r.stacks.length+' malformed='+r.malformed+' index='+r.indexStatus);
+}
