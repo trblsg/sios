@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import {parseProfile} from './p1596-profile.mjs';
+const u='a'.repeat(32),v='b'.repeat(32);
+const image='p1588-image: pid=42 identity=123 at=12 proc=locationd main=1000 main_size=1000 unslid=100 uuid='+u+' cache=4000 cache_size=3000 cache_uuid='+v+' cache_valid=1 scope=main_and_cache_only';
+const stack='p1588-stack: phase=1 snapshot=500 proc=locationd pid=42 identity=123 tid=3 at=100 code=4 n=2 repeat=2 flags=0 err=0 frames=1024,4128';
+const pc='p1588-pc: phase=1 at=500 pid=42 identity=123 tid=3 mode=1 pc=fffffff000001234 lr=fffffff000001000 n=2 cpus=3 scope=64byte_bin_representative_not_stack';
+const ipc='p1588-ipc: phase=1 snapshot=500 proc=locationd dir=1 id=99 sender=12 count=10 error=0 scope=send_or_dequeued_receive_result';
+const index={version:1,mains:[{uuid:u,base:'100',size:'1000',path:'locationd',starts:[32],symbols:[[32,'main_fn']]}],cache:{uuid:v,base:'10000',status:'INDEXED',images:[{base:'10100',size:'1000',path:'libxpc',starts:[32],symbols:[[32,'ipc_fn']]}]}};
+let r=parseProfile([image,stack,stack,stack.replace('snapshot=500','snapshot=600'),pc,ipc,stack.replace('n=2','n=3')],index);
+assert.equal(r.duplicates,1);assert.equal(r.malformed,1);
+assert.equal(r.stacks[0].resolved[0].symbol,'main_fn');assert.equal(r.stacks[0].resolved[1].symbol,'ipc_fn');
+assert.equal(r.pc[0].resolvedPC.confidence,'kernel_unslid');assert.equal(r.ipc[0].sender,'12');assert.match(r.folded,/ 2$/);
+r=parseProfile([image,stack.replace('identity=123','identity=124')],index);assert.equal(r.stacks[0].resolved[0].confidence,'no_unique_task_map');
+r=parseProfile([image,stack],{...index,cache:{...index.cache,uuid:u}});assert.equal(r.stacks[0].resolved[1].confidence,'cache_uuid_unmatched');
+r=parseProfile([image,image.replace('main=1000','main=2000'),stack],index);assert.equal(r.stacks[0].resolved[0].confidence,'no_unique_task_map');
+console.log('PASS P1588 parser identity, UUID, stack dedup, kernel address and IPC');
+
+const mod='p1589-module: pid=42 identity=123 at=50 base=8000 size=1000 unslid=0 uuid='+u+' module=libtest.dylib scope=dyld_noncache_add';
+const stackMod=stack.replace('1024,4128','1024,8024');
+const edge='p1589-edge: event=4 at=88 receiver=42 identity=123 sender=7 id=78 pre=1 scope=dequeued_receive_not_activation';
+const pathname='p1589-path: phase=1 snapshot=500 proc=locationd class=var_db calls=123 scope=successful_path_copy_not_lookup_result';
+const hid='p1589-hid: at=88 pid=42 op=placement_read numeric=1 exact=1 value=1 scope=existing_property';
+const commit='0123456789abcdef0123456789abcdef01234567';
+const kernel={commit,sections:[['__TEXT_EXEC','__text','fffffff000001000','1000','hash']],symbols:[['fffffff000001000','_test_kernel']]};
+const idx={...index,kernel,modules:[{path:'libtest.dylib',uuid:u,base:'0',size:'1000',starts:[32],exports:[[32,'_test_export']]}]};
+r=parseProfile([image,mod,stackMod,edge,pathname,hid,pc,'hakios_kver=2.1.13-g01234567 bootargs'],idx);
+assert.equal(r.malformed,0);assert.equal(r.stacks[0].resolved[1].symbol,'_test_export');
+assert.equal(r.edges.length,1);assert.equal(r.paths.length,1);assert.equal(r.hid.length,1);
+assert.equal(r.pc[0].resolvedPC.symbol,'_test_kernel');
+assert.equal(r.kernelIndex,'COMMIT_MATCHED');
+r=parseProfile([image,mod,mod.replace('at=50','at=60'),stackMod,pc],idx);
+assert.equal(r.stacks[0].resolved[1].confidence,'ambiguous_module_range');
+assert.equal(r.pc[0].resolvedPC.confidence,'kernel_unslid');
+console.log('PASS P1589 module UUID, event edges, path classes, HID and verified kernel map');
+
+const mainRow='p1590-main: pid=42 identity=123 at=12 proc=locationd main=1000 main_size=1000 unslid=100 uuid='+u+' scope=exec_header';
+const cacheRow='p1590-cache-map: pid=42 identity=123 at=12 cache=4000 cache_size=3000 cache_uuid='+v+' cache_valid=1 scope=shared_cache';
+const user='p1590-user-cache: pid=42 at=100 enabled=1 calls=16 eligible=16 hit=14 miss=2 shadow=1 mismatch=0 bypass=0 reason=hit';
+const group='p1590-edge-group: event=4 crossing=88 receiver=42 sender=7 pre=1 count=15 dropped=0 scope=bounded_receive_not_cause';
+r=parseProfile([mainRow,cacheRow,cacheRow,stack,user,group],index);
+assert.equal(r.malformed,0);assert.equal(r.duplicates,1);assert.equal(r.stacks[0].resolved[0].symbol,'main_fn');assert.equal(r.stacks[0].resolved[1].symbol,'ipc_fn');
+assert.equal(r.usernameCache[0].hit,'14');assert.equal(r.edgeGroups[0].count,'15');
+r=parseProfile([mainRow,cacheRow,cacheRow.replace('cache=4000','cache=5000'),stack],index);
+assert.equal(r.stacks[0].resolved[0].symbol,'main_fn');assert.equal(r.stacks[0].resolved[1].confidence,'outside_main_and_cache');
+const mainModule='p1589-module: pid=42 identity=123 at=50 base=1000 size=1000 unslid=100 uuid='+u+' module=unknown scope=dyld_noncache_add';
+r=parseProfile([mainModule,stack],index);assert.equal(r.stacks[0].resolved[0].symbol,'main_fn');assert.equal(r.stacks[0].resolved[1].confidence,'no_unique_task_map');
+console.log('PASS P1590 independent main/cache, exact UUID module recovery, cache and IPC summaries');
+
+const username='p1591-username: at=100 pid=42 enabled=0 calls=33 eligible=32 hit=0 miss=32 confirmed=0 refused=32 observer=32 low_uid=32 other_uid=0 contention=0 reason=circuit_breaker';
+const reserved='p1591-event: event=3 at=88 work=21 load=90 mask=7 scope=poster_syscall_receive_delta';
+r=parseProfile([username,reserved],index);
+assert.equal(r.malformed,0);assert.equal(r.usernameTrial[0].miss,'32');assert.equal(r.usernameTrial[0].reason,'circuit_breaker');assert.equal(r.posterEvents[0].event,'3');
+console.log('PASS P1591 username refusal and reserved Poster event evidence');
+
+const libinfo='p1592-libinfo: pid=42 identity=123 at=100 valid=1 l1=1 status=observed scope=readonly_export_not_cache_hit';
+const registration='p1592-registration: pid=116 at_us=379675467 inserted=506 skipped=200 overflow=0 scope=successful_selector_dedup';
+r=parseProfile([libinfo,registration],index);
+assert.equal(r.malformed,0);assert.equal(r.libinfoPolicy[0].l1,'1');assert.equal(r.metalRegistration[0].skipped,'200');
+console.log('PASS P1592 native policy and Metal dedup evidence');
+
+const backend='p1593-backend: pid=42 at=100 sampled=128 root=128 system=0 mobile=0 other=0 nulls=0 esrch=0 othererr=0 reason=sample_complete scope=exact_cf_return_sample_not_backend_selection';
+const skeleton='p1593-skeleton: kept=1 skipped=100 legacy=2 pre_errno=0 post_errno=0 same=1 scope=before_launchd_fixed_store';
+const store='p1593-store: at=110 stage=1 item=1 valid=1 errno=0 open_errno=0 mode=448 mobile_owner=1 mobile_group=1 same=0 changed=0 fs=1 protect_errno=45 protect=-1 attr_errno=45 attr=0 scope=fixed_dir_readonly_root_context';
+const fsrow='p1593-fs: phase=1 snapshot=200 proc=PosterBoard code=220 name=getattrlist calls=100 errors=10 denied=1 unsupported=8 invalid=1 io=0 scope=actual_syscall_results_not_attr_key';
+r=parseProfile([backend,skeleton,store,fsrow],index);
+assert.equal(r.malformed,0);assert.equal(r.nativeBackend[0].root,'128');assert.equal(r.bootSkeleton[0].skipped,'100');assert.equal(r.posterStore[0].protect,'-1');assert.equal(r.posterFs[0].unsupported,'8');
+console.log('PASS P1593 backend, kept directory and actual filesystem result evidence');
+
+const early='p1594-early: item=1 exists=1 errno=0 open_errno=0 mode=448 mobile_owner=1 mobile_group=1 protect_errno=45 protect=-1 attr_errno=22 attr=0 returned_errno=0 returned_mask=2147483648 returned_valid=0 returned_class=0 scope=before_launchd_readonly_root';
+const bin='p1594-bin: phase=1 snapshot=200 category=1 k0=63 k1=92 k2=0 k3=0 k4=0 k5=0 calls=1104 errors=1104 unsupported=1104 invalid=0 noattr=0 noent=0 notty=0 denied=0 other=0 scope=bounded_request_result';
+const coverage='p1594-bin-summary: phase=1 snapshot=200 category=1 calls=1104 printed=1 omitted=0 dropped=0 scope=relaxed_aggregate_coverage';
+r=parseProfile([early,bin,coverage],index);
+assert.equal(r.malformed,0);assert.equal(r.earlyStore[0].returned_valid,'0');assert.equal(r.fsBins[0].k0,'63');assert.equal(r.fsBins[0].unsupported,'1104');assert.equal(r.fsCoverage[0].dropped,'0');
+console.log('PASS P1594 exact early store, command/attribute result and coverage evidence');
+
+const scratch='p1595-scratch: gate_errno=0 gateclass=4 mkdir_errno=0 create_errno=0 reopen_errno=0 get_errno=0 class=4 dirclass=4 strict_errno=0 returned_errno=0 bulk_errno=0 strong_set_errno=45 strong_create_errno=45 cleanup=0 scope=exclusive_empty_root_test_not_encryption';
+const wake='p1595-wake-pc: at=10000000000 wake=9999999999 load=52 big_mc=65000 little_mc=63644 left=3 scope=existing_irq_ring_not_cause';
+r=parseProfile([scratch,wake],index);
+assert.equal(r.malformed,0);assert.equal(r.classDScratch[0].class,'4');assert.equal(r.classDScratch[0].strong_set_errno,'45');assert.equal(r.wakePc[0].left,'3');
+console.log('PASS P1595 scratch and wake evidence');
+
+const st96='p1596-stage: at=100 big=63000 little=61000 age_ms=400 fresh=1 big_khz=650000 little_khz=1053000 big_mhz=649 little_mhz=1048 big_load=20 little_load=0 floor_state=5 floor_guard=32 refs=0 scope=cached_governor_not_watts';
+const idle96='p1596-idle-core: slot=1 cpu=0 phys_valid=0 phys=0 wfi=8 wfi_ticks=50000 irq=9 timer_irq=7 timer_service=4 setpop=6 scope=completed_intervals';
+const name96='p1596-name-cache: at=100 calls=200 reused=100 scope=within_same_look';
+r=parseProfile([st96,idle96,name96,'backboardd[18:269] *** Terminating app due to uncaught exception \'NSInvalidArgumentException\', reason: \'-[NSNull applyUIMode:]\'','*** First throw call stack:','(0x100f406a4 0x1e29bdf3c)'],index);
+assert.equal(r.malformed,0);assert.equal(r.thermalStages[0].little_khz,'1053000');assert.equal(r.idleCores[0].wfi,'8');assert.equal(r.nameCache[0].reused,'100');assert.equal(r.uiModeThrows[0].frames[0].confidence,'no_unique_task_map');
+console.log('PASS P1596 thermal, idle and first-throw refusal without task map');
