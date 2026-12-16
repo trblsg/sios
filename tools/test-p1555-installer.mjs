@@ -73,10 +73,12 @@ async function hostChecks(){
  await check(process.execPath,['tools/test-p1592-profile.mjs']);
  await check(process.platform==='win32'?'powershell.exe':'pwsh',['-NoProfile','-ExecutionPolicy','Bypass','-File','tools/test-s9-rev1593-auto.ps1']);
  await check(process.execPath,['tools/test-p1593-profile.mjs']);
+ await check(process.platform==='win32'?'powershell.exe':'pwsh',['-NoProfile','-ExecutionPolicy','Bypass','-File','tools/test-s9-rev1594-auto.ps1']);
+ await check(process.execPath,['tools/test-p1594-profile.mjs']);
 }
 const results=await Promise.allSettled([
  check(process.execPath,['tools/test-p1273-build-guard.mjs']),
  hostChecks(),
 ]);
 for(const r of results)if(r.status==='rejected'){console.error(r.reason);process.exitCode=1;}
-if(!process.exitCode)console.log('PASS P1593 installer guard and host mocks (native and device validation separate)');
+if(!process.exitCode)console.log('PASS P1594 installer guard and host mocks (native and device validation separate)');
