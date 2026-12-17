@@ -1,0 +1,5 @@
+# P1602 / Rev16.0.2
+
+Paired kernel b060ff3c9545d77abe015f4e9ec28b3e853440af, branch s9/p16-2-shub-irq, installer fix/s9-p1602-installer. Same c68 boot arguments and workflow settings as P1601. Download s9-p1602-host-evidence and matching P1602-SYMBOLS.json.gz from installer; close PuTTY. Run powershell -NoProfile -ExecutionPolicy Bypass -File .\s9-rev1602-auto.ps1 -Port COM125. No manual navigation. Backup before flash (formats USERDATA). Preserve safety stops; never rerun on same faulted boot.
+
+SSP exact DT SPI51 event pilot, bounded watchdog and fallback, pre-CS flow-control sleep; USB intermediate cadence and admission counts; WiFi quiet unassociated8ms; HID motion callback scoping; GNSS status phase; reserved Poster stack budget. Compare P1601 1843 wait expirations and2835 timer IRQ/2s, SSP561, WiFi IRQ495, USB982 callbacks. P1601 four floor aborts overlap GNSS status write intervals. No direct Poster framework patch, active SPI wait change, HID identity override, key/deep idle/charger/CMU policy or UFS guard change. Native/device evidence pending.
