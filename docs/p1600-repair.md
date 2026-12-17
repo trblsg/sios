@@ -1,0 +1,5 @@
+# P1600 / Rev16.0.0
+
+Paired kernel d4915a6ac89f84d344ff6b5b0765115e495a073e, branch s9/p16-0-driver-idle, installer fix/s9-p1600-installer. Same c68 boot arguments and workflow settings as P1599. Download s9-p1600-host-evidence and matching P1600-SYMBOLS.json.gz from installer; close PuTTY. Run powershell -NoProfile -ExecutionPolicy Bypass -File .\s9-rev1600-auto.ps1 -Port COM125. No manual navigation. Backup before flash (formats USERDATA). Preserve all existing safety stops; never rerun on the same faulted boot.
+
+P1600 independently reuses BT IRQ wait with existing admission/fallback, motor-off event wait, empty WiFi worker wait and bounded 4ms quiet default PCI polling, guarded ABOX silent stop/resume, SSP reply yield and GNSS readiness ioctl. Driver decision counts and top8 timed owners plus real lx identity. No charger, CPU_OFF, UFS floor or new CMU policy, no added Poster delay or changed SPI transactions. Portable source and extracted logic are not full native or hardware validation. Compare P1599 8937 IRQ,8667 expirations/2s, BT1932, WiFi>=1447,haptic982,ABOX>=612. Preserve P1599 HSI and USB gains.
