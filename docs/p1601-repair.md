@@ -1,0 +1,5 @@
+# P1601 / Rev16.0.1
+
+Paired kernel 62ee2abe591167f5e7e181a82609f3b34b3f321e, branch s9/p16-1-ownerless-tickless, installer fix/s9-p1601-installer. Same c68 boot arguments and workflow settings as P1600. Download s9-p1601-host-evidence and matching P1601-SYMBOLS.json.gz from installer; close PuTTY. Run powershell -NoProfile -ExecutionPolicy Bypass -File .\s9-rev1601-auto.ps1 -Port COM125. No manual navigation. Backup before flash (formats USERDATA). Preserve all existing safety stops; never rerun on the same faulted boot.
+
+Ownerless Bluetooth 50ms event wait, WiFi deadline ticker, awake quiet touch 4->8ms, no-poll-hook network stats cadence, hub final FIFO STATUS read removal, all occupied owner bins. Existing P1600/P1599 guard paths retained. Compare P1600 partial1.762s: 4920 timer IRQ/4524 expiration, BT1704, wifi ticker866, touch437, net175. Native compile and device validation separate from portable tests. No direct PosterBoard patch or active SPI sleep, no charger policy, CPU_OFF, floor or CMU change.
