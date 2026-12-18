@@ -1,0 +1,7 @@
+# P1603 / Rev16.0.3
+
+Kernel 76c7e48e239ef184c528f4bd2a444567daf1517c, branch s9/p16-3-irq-requal, installer fix/s9-p1603-installer. Same c68 boot arguments and workflow settings as P1602. Download s9-p1603-host-evidence and matching P1603-SYMBOLS.json.gz from installer; close PuTTY. Run powershell -NoProfile -ExecutionPolicy Bypass -File .\s9-rev1603-auto.ps1 -Port COM125. No manual navigation. Backup before flash (formats USERDATA). Existing safety stops remain; never rerun on same faulted boot.
+
+SSP rollback then a single conditional requalification with EINT pending witness; narrow real bundle identifier HID attributes pilot (exact server acceptance and NSNull causality unverified); USB pre-console no-progress 4ms cap; SPI limited counter spin pacing, no active transfer sleep; independent compact Poster filesystem stack output. No invented ID/entitlement, global swizzle, magnetometer rate suppression, GNSS freshness changes, framework patch, charger, CPU_OFF, CMU or floor/UFS guard changes. Native/device evidence pending.
+
+Compare P1602 2109 timer IRQ/1611 expires in 2s, SSP560, WiFi248, USB484; one missed SSP timeout after3064 IRQs; recurrent backboardd crash; floor6/8; Poster thermal event375.741s. P1603 evidence flags: SSP 1=pre high, 2=pre pending, 4=post high, 8=post pending. USB flags 1=DTR closed and no host console, 2=progress, 4=eligible. SPI gaps are counter spin, not sleep or measured power.
