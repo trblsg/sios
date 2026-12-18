@@ -33,12 +33,15 @@ Check $window1604.markerCounts.cacheRows 0
 Check $window1604.markerCounts.xpcClockRows 1
 $native1604=Get-P1604PreStopWindow @(
  "p1604-burst-start: at=$($inside1604-100) event=3 big_mc=62000 little_mc=60600 big_load=41 little_load=2 scope=cached_not_cause",
- "p1604-burst-work: at=$inside1604 start=$($inside1604-100) event=3 stage=1 read=130 rename=15 getattr=169 xattr=5 noattr=2 ulock=9 kevent=3 fs_cpu=55 fs_timed=2 rb_cpu=20 rb_timed=1 pb_mixed=0 rb_mixed=0 forbidden=22 scope=relaxed_sampled_not_cause"
+ "p1604-burst-work: at=$inside1604 start=$($inside1604-100) event=3 stage=1 read=130 rename=15 getattr=169 xattr=5 noattr=2 ulock=9 kevent=3 fs_cpu=55 fs_timed=2 rb_cpu=20 rb_timed=1 rb_kevent_cpu=80 rb_kevent_timed=2 pb_mixed=0 rb_mixed=0 forbidden=22 scope=relaxed_sampled_not_cause"
 ) $end1604
 Check $native1604.rows.Count 2
 Check $native1604.rows[0].data.big_mc 62000
 Check $native1604.rows[1].data.ulock 9
 Check $native1604.rows[1].data.kevent 3
+Check $native1604.rows[1].data.rb_kevent_cpu 80
+Check $native1604.rows[1].data.rb_kevent_timed 2
+Check $native1604.rows[1].data.rb_cpu 20
 Check $native1604.rows[1].data.start ($inside1604-100)
 Check ($native1604.rows[1].data.Contains('forbidden')) $false
 $over1604=0..40|ForEach-Object {"p1604-fs-result: phase=5 snapshot=$($inside1604+$_) code=234 calls=$_ noattr=0"}
@@ -46,6 +49,132 @@ $bounded1604=Get-P1604PreStopWindow @($over1604) $end1604
 Check $bounded1604.rows.Count 32
 Check $bounded1604.omittedRows 9
 'PASS P1604 supplemental thermal decision and bounded offline pre-stop trace'
+
+# Offline evidence uses mach ticks, never display uptime or line order.
+$near1604=$end1604-13000000
+$modern1604=@(
+ "p1591-event: event=3 at=$near1604 work=104 load=353 scope=poster_syscall_receive_delta",
+ "p1589-edge: event=3 at=$($near1604-26000) receiver=117 identity=431 sender=0 id=78 pre=1 cohort=posterboard scope=dequeued_receive_not_activation",
+ "p1589-edge: event=3 at=$($near1604+26000) receiver=7 identity=0 sender=6 id=1073741824 pre=0 cohort=runningboardd scope=dequeued_receive_not_activation",
+ "p1589-edge: event=3 at=$($near1604-26000) receiver=117 identity=431 sender=0 id=78 pre=1 cohort=posterboard scope=dequeued_receive_not_activation",
+ "p1589-edge: event=3 at=$($near1604-26001) receiver=117 identity=431 sender=0 id=78 pre=0 cohort=posterboard scope=dequeued_receive_not_activation",
+ "p1589-edge: event=3 at=$($near1604+26002) receiver=117 identity=431 sender=6 id=78 pre=0 cohort=arbitrary scope=dequeued_receive_not_activation",
+ "p1604-ipc-window: event=3 crossing=$near1604 at=$($near1604+3000000) scanned=256 oldest=$($near1604-20000000) ring_wrapped=1 pre_floor_retained=1 unstable=2 dropped=3 pb_pre=2 pb_post=0 pb_printed_pre=1 pb_printed_post=0 rb_pre=0 rb_post=4 rb_printed_pre=0 rb_printed_post=1 scope=retained_dequeues_not_activation",
+ "p1596-cpu-burst: at=$($end1604-26000) prior=$($end1604-13026000) span=13000000 ticks=26000000 count=6 shown=5",
+ "p1596-cpu-burst: at=$($end1604+26000) prior=$($end1604-12974000) span=13000000 ticks=13000000 count=6 shown=5",
+ "p1603-shub: at=$($end1604-52000000) boundary=1 retry=1 hard=0 last_at=$($end1604-78000000) deadline=$($end1604-78000100) flags=12",
+ "p1604-shub-rearm: at=$($end1604-52000000) pre=1 post=0 pending_low=7 clean=17",
+ "p1604-shub-rearm: at=$($end1604+1) pre=1 post=1 pending_low=8 clean=18"
+)
+$temp1604=@(@{values=@{sample=$end1604;age_ms=29;valid=1}})
+$aligned1604=Get-P1604AlignedEvidence $modern1604 @{sampleTicks=$end1604;ageMs=29} $temp1604
+Check $aligned1604.anchor.source 'THERMAL_DECISION_SAMPLE'
+Check $aligned1604.anchor.freshness 'VALID_AND_FRESH'
+Check $aligned1604.anchor.ageMs 29
+Check $aligned1604.ipc.events.Count 1
+Check $aligned1604.ipc.events[0].coverage 'BOUNDED_RETAINED_DEQUEUES'
+Check $aligned1604.ipc.events[0].window.pb_pre 2
+Check $aligned1604.ipc.events[0].window.unstable 2
+Check $aligned1604.ipc.events[0].window.dropped 3
+Check $aligned1604.ipc.malformedRows 1
+Check $aligned1604.ipc.events[0].receives.Count 2
+Check $aligned1604.ipc.events[0].receives[0].msFromMarker -1
+Check $aligned1604.ipc.events[0].receives[0].receiverCohort 'posterboard'
+Check ($null -eq $aligned1604.ipc.events[0].receives[0].senderPid) $true
+Check $aligned1604.ipc.events[0].receives[1].msFromMarker 1
+Check ($null -eq $aligned1604.ipc.events[0].receives[1].receiverIdentity) $true
+Check $aligned1604.cpu.windows[0].position 'ENDED_AT_OR_BEFORE_SAMPLE'
+Check $aligned1604.cpu.windows[0].combinedProcessCpuPercent 200
+Check $aligned1604.cpu.windows[1].position 'STRADDLES_SAMPLE'
+Check $aligned1604.ssp.snapshots.Count 2
+Check (@($aligned1604.ssp.snapshots|Where-Object kind -eq 'p1603-shub')[0].lastRecoverySecondsBeforeSample) 3
+$legacy1604=@(
+ "p1591-event: event=3 at=$near1604 work=104 load=353 scope=poster_syscall_receive_delta",
+ "p1589-edge: event=3 at=$($near1604-26000) receiver=117 identity=431 sender=6 id=78 pre=1 scope=dequeued_receive_not_activation",
+ "p1590-edge-group: event=3 crossing=$near1604 receiver=7 sender=1 pre=1 count=4 dropped=0",
+ "p1589-edge-summary: event=3 crossing=$near1604 before=1 after=0 unstable=0 dropped=0"
+)
+$legacyEvidence1604=Get-P1604AlignedEvidence $legacy1604 $null @(@{values=@{sample=$end1604;age_ms=2001;valid=1}})
+Check $legacyEvidence1604.anchor.source 'LAST_RETAINED_TMU_SAMPLE_NOT_STOP'
+Check $legacyEvidence1604.anchor.freshness 'INVALID_OR_STALE'
+Check $legacyEvidence1604.ipc.events[0].coverage 'LEGACY_BOUNDED_SUMMARY'
+Check $legacyEvidence1604.ipc.events[0].receives[0].receiverCohort 'LEGACY_UNREPORTED'
+Check $legacyEvidence1604.ipc.events[0].legacyGroups[0].count 4
+Check (Get-P1604AlignedEvidence $legacy1604 $null @()).ipc.coverage 'UNKNOWN_NO_TMU_ANCHOR'
+Check (Get-P1604AlignedEvidence @($legacy1604[0]) $null $temp1604).ipc.events[0].coverage 'UNKNOWN_NO_WINDOW_SUMMARY'
+'PASS P1604 bridge keeps legacy IPC, bounded cohort windows, thermal age, CPU interval overlap and SSP snapshots distinct'
+
+# Temporary host artifact fixture, entirely offline.
+$kit1604=[IO.Path]::Combine([IO.Path]::GetTempPath(),('p1604-provenance-'+[guid]::NewGuid().ToString('N')))
+[void][IO.Directory]::CreateDirectory($kit1604)
+try{
+ $ps1604=Join-Path $kit1604 's9-rev1604-auto.ps1'
+ $js1604=Join-Path $kit1604 'p1604-profile.mjs'
+ $manifest1604=Join-Path $kit1604 'P1604-HOST-MANIFEST.json'
+ $audit1604=Join-Path $kit1604 'P1604-JOB-AUDIT.txt'
+ [IO.File]::WriteAllText($ps1604,'ps1 bytes')
+ [IO.File]::WriteAllText($js1604,'parser bytes')
+ $hash1604=(Get-FileHash -LiteralPath $ps1604 -Algorithm SHA256).Hash.ToLowerInvariant()
+ $presence1604=Get-P1604KitPresence $kit1604
+ Check $presence1604['p1604-profile.mjs'] $true
+ Check $presence1604['P1604-SYMBOLS.json.gz'] $false
+ Check $presence1604['P1604-HOST-MANIFEST.json'] $false
+ $host1604=Get-P1604HostProvenance $ps1604 $kit1604
+ Check $host1604.manifestStatus 'MISSING'
+ Check (Get-P1604OfflineSymbolizerRefusal $host1604) ''
+ Check $host1604.artifacts['s9-rev1604-auto.ps1'].status 'OBSERVED_NO_EXPECTATION'
+ $kern1604='a'*40;$ins1604='b'*40
+ $manifestData1604=@{version=1;runId='1234';kernelCommit=$kern1604;installerCommit=$ins1604;files=@{'s9-rev1604-auto.ps1'=$hash1604;'p1604-profile.mjs'=('0'*64);'P1604-SYMBOLS.json.gz'=('1'*64)}}
+ [IO.File]::WriteAllText($manifest1604,($manifestData1604|ConvertTo-Json -Depth 4))
+ [IO.File]::WriteAllText($audit1604,"p1604-build: kernel_commit=$kern1604 installer_commit=$ins1604")
+ $host1604=Get-P1604HostProvenance $ps1604 $kit1604
+ Check $host1604.runId 1234
+ Check $host1604.sourceClaimStatus 'HOST_CLAIMS_AGREE'
+ Check $host1604.artifacts['s9-rev1604-auto.ps1'].actualSha256 $hash1604
+ Check $host1604.artifacts['s9-rev1604-auto.ps1'].status 'MATCH'
+ Check $host1604.artifacts['p1604-profile.mjs'].status 'MISMATCH'
+ Check (Get-P1604OfflineSymbolizerRefusal $host1604) 'PARSER_MANIFEST_MISMATCH'
+ Check $host1604.artifacts['P1604-SYMBOLS.json.gz'].status 'MISSING'
+ Check $host1604.artifacts['P1604-SYMBOLS.json.gz'].expectedSha256 ('1'*64)
+ $manifestData1604.files['p1604-profile.mjs']=(Get-FileHash -LiteralPath $js1604 -Algorithm SHA256).Hash.ToLowerInvariant()
+ [IO.File]::WriteAllText($manifest1604,($manifestData1604|ConvertTo-Json -Depth 4))
+ Check (Get-P1604OfflineSymbolizerRefusal (Get-P1604HostProvenance $ps1604 $kit1604)) ''
+ [IO.File]::WriteAllText((Join-Path $kit1604 'P1604-SYMBOLS.json.gz'),'mismatched index bytes')
+ Check (Get-P1604OfflineSymbolizerRefusal (Get-P1604HostProvenance $ps1604 $kit1604)) 'INDEX_MANIFEST_MISMATCH'
+ [IO.File]::WriteAllText($manifest1604,'{ broken')
+ $host1604=Get-P1604HostProvenance $ps1604 $kit1604
+ Check $host1604.manifestStatus 'INVALID_OR_UNREADABLE'
+ Check $host1604.sourceClaimStatus 'AUDIT_ONLY'
+}finally{[IO.Directory]::Delete($kit1604,$true)}
+'PASS P1604 host file bytes, expected claims, missing encrypted index and mismatch handling'
+
+# Reprocess the three retained logs when present; CI can run fixtures without private history.
+$history1604=[ordered]@{
+ 'rev1604-20261218-100935'=@(9072938700L,9063601999L,20,79,'STRADDLES_SAMPLE')
+ 'rev1604-20261218-121522'=@(8865070974L,8851464660L,13,77,'STRADDLES_SAMPLE')
+ 'rev1604-20261218-123137'=@(8943015290L,8927784816L,24,71,'ENDED_AT_OR_BEFORE_SAMPLE')
+}
+$fixtureLogs1604=Join-Path (Split-Path -Parent $PSScriptRoot) 'logs'
+foreach($capture1604 in $history1604.Keys){
+ $base1604=Join-Path $fixtureLogs1604 $capture1604
+ $raw1604=Join-Path $base1604 'serial.log'
+ $json1604=Join-Path $base1604 'charger-protect.json'
+ if(!(Test-Path -LiteralPath $raw1604 -PathType Leaf) -or !(Test-Path -LiteralPath $json1604 -PathType Leaf)){continue}
+ $old1604=Get-Content -LiteralPath $json1604 -Raw|ConvertFrom-Json
+ $alignedOld1604=Get-P1604AlignedEvidence @(Get-Content -LiteralPath $raw1604) $old1604.thermalDecision1604 $old1604.temperatures
+ $expectedOld1604=$history1604[$capture1604]
+ Check $alignedOld1604.anchor.sampleTicks $expectedOld1604[0]
+ $burstOld1604=@($alignedOld1604.ipc.events|Where-Object event -eq 3)[0]
+ Check $burstOld1604.ticks $expectedOld1604[1]
+ Check $burstOld1604.coverage 'LEGACY_BOUNDED_SUMMARY'
+ Check $burstOld1604.legacySummary.before $expectedOld1604[2]
+ Check $burstOld1604.legacySummary.after $expectedOld1604[3]
+ Check $alignedOld1604.cpu.windows[-1].position $expectedOld1604[4]
+ Check $alignedOld1604.ipc.controls.status 'INCONCLUSIVE_NO_MATCHED_NO_BURST_WINDOW'
+ if($capture1604 -eq 'rev1604-20261218-100935'){Check $alignedOld1604.ipc.controls.genericMarkerTicks[0] 8943914341}
+ "PASS P1604 offline historical $capture1604"
+}
+
 $g=@{fault='0';wake_failed='0';active='1';domain='0';safe='0';mode='3';auto='0';limit='24';gates='1';jobs='0';off_ms='1000'}
 Assert-GpuObserved $g
 $g.domain='1';$g.safe='1';$g.jobs='1';Assert-GpuObserved $g
@@ -366,6 +495,8 @@ Check $l87.cpuIntervals[0].workValid $false
 if($scriptText -notmatch "Read-Field 'p1588_revision'\) -ne '1588'"){throw 'missing P1588 exact revision'}
 foreach($key in @('cpu-profile-raw.txt','p1604-profile.mjs','P1604-SYMBOLS.json.gz','cpu-profile.json','PARSER_FAILED_RAW_RETAINED')){if(!$scriptText.Contains($key)){throw "missing $key"}}
 if($scriptText.IndexOf('$script:log.Dispose()') -gt $scriptText.IndexOf('$profileRaw=')){throw 'offline parser before serial close'}
+if($scriptText.IndexOf('=Get-P1604KitPresence $PSScriptRoot') -gt $scriptText.IndexOf('$script:sp.Open()')){throw 'missing pre-open kit presence check'}
+if($scriptText.IndexOf('$script:log.Dispose()') -gt $scriptText.IndexOf('=Get-P1604HostProvenance $script:p1604HostPath')){throw 'host manifest hash attempted before serial close'}
 'PASS P1588 exact revision, host-only parsing and raw retention'
 
 if($scriptText -notmatch "Read-Field 'p1589_revision'\) -ne '1589'"){throw 'missing P1589 exact revision'}

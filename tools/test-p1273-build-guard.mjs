@@ -146,7 +146,7 @@ check(guard,p78+' p1278=1',rev8ref,metal,false,'P1278 requires exact Rev8.1 bran
 check(guard,p78+' p1278_panel_mode=2',rev8ref,metal,false,'forbids boot-time control');
 check(guard,p78+' p1277_psci=1',rev8ref,metal,false,'PSCI opt-in disabled');
 check(guard,p78,rev8ref,metal,false,'paired source missing');
-const p79=p78+' p1279=1',rev9ref='s9/p16-4-burst-trace';
+const p79=p78+' p1279=1',rev9ref='s9/p16-4-ipc-diagnostics';
 check(budget,p79,rev9ref,metal,true,'274 / 280 bytes');
 check(budget,p79+' w43=1',rev9ref,metal,true,'280 / 280 bytes');
 const p46=p79.replace('p1278=1','p1278=2')+' c46=1';
@@ -440,13 +440,16 @@ assert(workflow.includes('P127545 native linked EFI marker verified'));
 // P1604 adds SSP reporting but retains earlier USB and SPI reporters.
 const p1604NativeMarkers = workflow.match(/^\s*for sym in (p1279_revision .*); do$/m)?.[1].split(/\s+/);
 assert(p1604NativeMarkers, 'linked P1279/P1604 marker guard must exist');
-for (const marker of ['p1604_revision', 'hakios_p1604_shub_report', 'hakios_p1602_usb_report', 'hakios_p1601_spi_report', 'p1604-burst-start:', 'p1604-burst-work:']) {
+for (const marker of ['p1604_revision', 'hakios_p1604_shub_report', 'hakios_p1602_usb_report', 'hakios_p1601_spi_report', 'p1604-burst-start:', 'p1604-burst-work:', 'p1604-ipc-window:']) {
     assert(p1604NativeMarkers.includes(marker), `linked marker guard must keep ${marker}`);
 }
 for (const marker of ['hakios_p1604_usb_report', 'hakios_p1604_spi_report']) {
     assert(!p1604NativeMarkers.includes(marker), `pinned P1604 does not implement ${marker}`);
 }
 await runIndependent();
+assert(workflow.includes('P1604-HOST-MANIFEST.json'), 'Windows kit needs a provenance manifest');
+assert(workflow.includes('files={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in assets}'), 'manifest must hash the staged assets');
+assert(!workflow.includes('cp "$P/P1604-SYMBOLS.json.gz" "$W/host-evidence/'), 'symbol index must stay in the encrypted installer');
 // Execute the actual source-lock shell block with synthetic git identities.
 // Only the test-created scratch directory is removed.
 const lockStart=workflow.indexOf('          if [ "$p12754_seen" = 1 ] && [ "$p12754_revision" = 6 ]; then');

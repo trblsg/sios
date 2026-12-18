@@ -158,7 +158,7 @@ function Get-P1604PreStopWindow([string[]]$Lines,[uint64]$EndTicks){
  $fields=@{
   'p1591-event'=@('event','work','load')
   'p1604-burst-start'=@('event','big_mc','little_mc','big_load','little_load')
-  'p1604-burst-work'=@('start','event','stage','read','rename','getattr','xattr','noattr','ulock','kevent','fs_cpu','fs_timed','rb_cpu','rb_timed','pb_mixed','rb_mixed')
+  'p1604-burst-work'=@('start','event','stage','read','rename','getattr','xattr','noattr','ulock','kevent','fs_cpu','fs_timed','rb_cpu','rb_timed','rb_kevent_cpu','rb_kevent_timed','pb_mixed','rb_mixed')
   'p1596-stage'=@('big','little','big_khz','little_khz','big_load','little_load','floor_state','floor_guard')
   'p1596-ufs'=@('req','native','writes','inflight')
   'p1596-bus'=@('valid','mif','int','intcam','cam','disp','aud')
@@ -188,6 +188,197 @@ function Get-P1604PreStopWindow([string[]]$Lines,[uint64]$EndTicks){
   $rows.Enqueue([pscustomobject]@{kind=$tag;ticks=$tick;secondsBeforeStop=[double]($EndTicks-$tick)/26000000;data=$values})
  }
  return [ordered]@{version=1;scope='same_capture_device_ticks_near_stop_not_causation';windowSeconds=20;markerCounts=$coverage;distinctRows=$seen.Count;omittedRows=$seen.Count-$rows.Count;rows=@($rows.ToArray()|Sort-Object ticks)}
+}
+function Get-P1604KitPresence([string]$KitRoot){
+ # Lightweight existence checks only; hashing is deferred until serial closes.
+ $presence=[ordered]@{}
+ foreach($name in @('p1604-profile.mjs','P1604-SYMBOLS.json.gz','P1604-HOST-MANIFEST.json')){
+  $presence[$name]=Test-Path -LiteralPath (Join-Path $KitRoot $name) -PathType Leaf
+ }
+ return $presence
+}
+function Get-P1604OfflineSymbolizerRefusal($Provenance){
+ if($Provenance -and $Provenance.artifacts){
+  if($Provenance.artifacts['p1604-profile.mjs'].status -eq 'MISMATCH'){return 'PARSER_MANIFEST_MISMATCH'}
+  if($Provenance.artifacts['P1604-SYMBOLS.json.gz'].status -eq 'MISMATCH'){return 'INDEX_MANIFEST_MISMATCH'}
+ }
+ return ''
+}
+function Get-P1604HostProvenance([string]$ScriptPath,[string]$KitRoot){
+ # Local artifact evidence only. A supplied manifest is not live-device attestation.
+ $files=[ordered]@{
+  's9-rev1604-auto.ps1'=$ScriptPath
+  'p1604-profile.mjs'=(Join-Path $KitRoot 'p1604-profile.mjs')
+  'P1604-SYMBOLS.json.gz'=(Join-Path $KitRoot 'P1604-SYMBOLS.json.gz')
+ }
+ $source=[ordered]@{scope='HOST_FILES_ONLY_NOT_LIVE_DEVICE';manifestStatus='MISSING';manifestSha256=$null;runId=$null;kernelCommit=$null;installerCommit=$null;auditKernelCommit=$null;auditInstallerCommit=$null;sourceClaimStatus='UNAVAILABLE';artifacts=[ordered]@{}}
+ $manifestPath=Join-Path $KitRoot 'P1604-HOST-MANIFEST.json'
+ $expected=$null
+ if(Test-Path -LiteralPath $manifestPath -PathType Leaf){
+  try{
+   $source.manifestSha256=(Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+   if((Get-Item -LiteralPath $manifestPath).Length -gt 16384){throw 'manifest outside size bound'}
+   $manifest=Get-Content -LiteralPath $manifestPath -Raw|ConvertFrom-Json
+   if(!$manifest -or $manifest.version -ne 1 -or !$manifest.files){throw 'unsupported manifest'}
+   $source.manifestStatus='AVAILABLE'
+   if($manifest.runId -is [string] -and $manifest.runId -cmatch '^[0-9]{1,20}$'){$source.runId=$manifest.runId}
+   if($manifest.kernelCommit -is [string] -and $manifest.kernelCommit -cmatch '^[0-9a-f]{40}$'){$source.kernelCommit=$manifest.kernelCommit}
+   if($manifest.installerCommit -is [string] -and $manifest.installerCommit -cmatch '^[0-9a-f]{40}$'){$source.installerCommit=$manifest.installerCommit}
+   $expected=$manifest.files
+  }catch{$source.manifestStatus='INVALID_OR_UNREADABLE'}
+ }
+ $auditPath=Join-Path $KitRoot 'P1604-JOB-AUDIT.txt'
+ if(Test-Path -LiteralPath $auditPath -PathType Leaf){
+  try{
+   $claim=Get-Content -LiteralPath $auditPath -TotalCount 1
+   if($claim -cmatch '^p1604-build: kernel_commit=([0-9a-f]{40}) installer_commit=([0-9a-f]{40})$'){
+    $source.auditKernelCommit=$Matches[1];$source.auditInstallerCommit=$Matches[2]
+   }
+  }catch{}
+ }
+ if($source.kernelCommit -and $source.installerCommit -and $source.auditKernelCommit -and $source.auditInstallerCommit){
+  $source.sourceClaimStatus=if($source.kernelCommit -eq $source.auditKernelCommit -and $source.installerCommit -eq $source.auditInstallerCommit){'HOST_CLAIMS_AGREE'}else{'HOST_CLAIMS_DISAGREE'}
+ }elseif($source.kernelCommit -and $source.installerCommit){$source.sourceClaimStatus='MANIFEST_ONLY'}
+ elseif($source.auditKernelCommit -and $source.auditInstallerCommit){$source.sourceClaimStatus='AUDIT_ONLY'}
+ foreach($name in $files.Keys){
+  $actual=$null;$want=$null;$path=$files[$name]
+  if($expected){
+   $p=$expected.PSObject.Properties[$name]
+   if($p -and $p.Value -is [string] -and $p.Value -cmatch '^[0-9a-f]{64}$'){$want=$p.Value}
+  }
+  $status='MISSING'
+  if($path -and (Test-Path -LiteralPath $path -PathType Leaf)){
+   try{
+    $actual=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    $status=if(!$want){'OBSERVED_NO_EXPECTATION'}elseif($actual -ceq $want){'MATCH'}else{'MISMATCH'}
+   }catch{$status='UNREADABLE'}
+  }
+  $source.artifacts[$name]=[ordered]@{actualSha256=$actual;expectedSha256=$want;status=$status}
+ }
+ return $source
+}
+function Get-P1604NumericFields([string]$Body,[string[]]$Required,[string[]]$Optional=@()){
+ try{$parsed=Parse-Fields $Body}catch{return $null}
+ $data=[ordered]@{}
+ foreach($key in ($Required+$Optional)){
+  $n=[long]0
+  if($parsed.ContainsKey($key) -and $parsed[$key] -cmatch '^-?[0-9]{1,19}$' -and [long]::TryParse($parsed[$key],[ref]$n)){$data[$key]=$n}
+  elseif($Required -contains $key){return $null}
+ }
+ return $data
+}
+function Get-P1604AlignedEvidence([string[]]$Lines,$Decision,$Temperatures){
+ # Read-only, device-clock-only attribution. Unknown coverage is not absence.
+ $clock=26000000.0;$anchor=$null;$age=$null;$valid=$null;$from='UNAVAILABLE'
+ if($Decision -and $Decision.sampleTicks -gt 0){
+  $anchor=[long]$Decision.sampleTicks;$age=$Decision.ageMs;$from='THERMAL_DECISION_SAMPLE'
+ }
+ if($Temperatures){
+  for($i=$Temperatures.Count-1;$i -ge 0;$i--){
+   $v=$Temperatures[$i].values
+   $n=[long]0;$a=[long]0
+   if(!$v -or ![long]::TryParse([string]$v.sample,[ref]$n) -or $n -le 0){continue}
+   if($anchor -and $n -ne $anchor){continue}
+   if(!$anchor){$anchor=$n;$from='LAST_RETAINED_TMU_SAMPLE_NOT_STOP'}
+   if([long]::TryParse([string]$v.age_ms,[ref]$a) -and $a -ge 0){$age=$a}
+   if($v.valid -in @('0','1')){$valid=[int]$v.valid -eq 1}
+   break
+  }
+ }
+ $fresh=if($null -eq $valid -or $null -eq $age){'UNKNOWN'}elseif($valid -and $age -le 2000){'VALID_AND_FRESH'}else{'INVALID_OR_STALE'}
+ $result=[ordered]@{version=1;scope='same_capture_device_ticks_not_causation';anchor=[ordered]@{source=$from;sampleTicks=$anchor;ageMs=$age;valid=$valid;freshness=$fresh};ipc=[ordered]@{coverage='UNKNOWN_NO_TMU_ANCHOR';events=@();malformedRows=0;omittedEvents=0;controls=[ordered]@{status='INCONCLUSIVE_NO_MATCHED_NO_BURST_WINDOW';quietAggregateRows=0;genericMarkerTicks=@()}};cpu=[ordered]@{coverage='UNKNOWN_NO_TMU_ANCHOR';windows=@();omittedWindows=0};ssp=[ordered]@{coverage='UNKNOWN_NO_TMU_ANCHOR';snapshots=@();omittedSnapshots=0}}
+ if(!$anchor){return $result}
+ $result.anchor.bootSeconds=[double]$anchor/$clock
+ $lo=[Math]::Max([long]0,[long]($anchor-520000000))
+ $hi=$anchor+26000000
+ $markers=[Collections.Generic.List[object]]::new()
+ $edges=[Collections.Generic.List[object]]::new()
+ $windows=[Collections.Generic.List[object]]::new()
+ $groups=[Collections.Generic.List[object]]::new()
+ $legacy=[Collections.Generic.List[object]]::new()
+ $cpu=[Collections.Generic.List[object]]::new()
+ $ssp=[Collections.Generic.List[object]]::new()
+ $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+ foreach($line in $Lines){
+  if($line -match '^p1588-(?:ipc|sys-total): phase=2 '){$result.ipc.controls.quietAggregateRows++}
+  if($line -notmatch '^(p1591-event|p1589-edge(?:-summary)?|p1590-edge-group|p1604-ipc-window|p1596-cpu-burst|p1604-shub-rearm|p1603-shub):\s+(.+)$'){continue}
+  $tag=$Matches[1];$body=$Matches[2]
+  $m=[regex]::Match($body,'(?:^|\s)(?:at|crossing)=([0-9]{1,18})(?=\s|$)')
+  if(!$m.Success){if($tag -match '(edge|ipc-window)'){$result.ipc.malformedRows++};continue}
+  $time=[long]$m.Groups[1].Value
+  if($time -gt $hi -or ($time -lt $lo -and $tag -notin @('p1603-shub','p1604-shub-rearm'))){continue}
+  if(!$seen.Add($line)){continue}
+  switch($tag){
+   'p1591-event' {
+    $d=Get-P1604NumericFields $body @('event','at','work','load')
+    if($d -and $d.event -in @(1,2,3,4) -and $d.at -le $anchor -and $d.work -ge 0 -and $d.load -ge 0){$markers.Add($d)}
+   }
+   'p1589-edge' {
+    $d=Get-P1604NumericFields $body @('event','at','receiver','identity','sender','id','pre')
+    if(!$d -or $d.event -notin @(1,2,3,4) -or $d.pre -notin @(0,1) -or $d.receiver -le 0 -or $d.sender -lt 0 -or $d.identity -lt 0 -or $d.id -lt -2147483648 -or $d.id -gt 2147483647){$result.ipc.malformedRows++;continue}
+    $r=[regex]::Match($body,'(?:^|\s)cohort=(posterboard|runningboardd)(?=\s|$)')
+    if(!$r.Success -and $body -match '(?:^|\s)cohort='){$result.ipc.malformedRows++;continue}
+    $d.cohort=if($r.Success){$r.Groups[1].Value}else{'LEGACY_UNREPORTED'}
+    $edges.Add($d)
+   }
+   'p1604-ipc-window' {
+    $counts=@('scanned','oldest','ring_wrapped','pre_floor_retained','unstable','dropped','pb_pre','pb_post','pb_printed_pre','pb_printed_post','rb_pre','rb_post','rb_printed_pre','rb_printed_post')
+    $d=Get-P1604NumericFields $body (@('event','crossing','at')+$counts)
+    if(!$d -or $d.event -notin @(1,2,3,4) -or $d.crossing -gt $d.at -or $d.at -gt $hi -or $d.oldest -gt $d.at -or $d.ring_wrapped -notin @(0,1) -or $d.pre_floor_retained -notin @(0,1) -or $d.scanned -gt 256 -or @($counts|Where-Object {$d[$_] -lt 0}).Count -or $d.pb_printed_pre -gt $d.pb_pre -or $d.pb_printed_post -gt $d.pb_post -or $d.rb_printed_pre -gt $d.rb_pre -or $d.rb_printed_post -gt $d.rb_post){$result.ipc.malformedRows++;continue}
+    $windows.Add($d)
+   }
+   'p1589-edge-summary' {
+    $d=Get-P1604NumericFields $body @('event','crossing','before','after','unstable','dropped')
+    if(!$d -or $d.before -lt 0 -or $d.after -lt 0 -or $d.unstable -lt 0 -or $d.dropped -lt 0){$result.ipc.malformedRows++;continue}
+    $legacy.Add($d)
+   }
+   'p1590-edge-group' {
+    $d=Get-P1604NumericFields $body @('event','crossing','receiver','sender','pre','count','dropped')
+    if(!$d -or $d.pre -notin @(0,1) -or $d.receiver -le 0 -or $d.sender -lt 0 -or $d.count -lt 0 -or $d.dropped -lt 0){$result.ipc.malformedRows++;continue}
+    $groups.Add($d)
+   }
+   'p1596-cpu-burst' {
+    $d=Get-P1604NumericFields $body @('at','prior','span','ticks','count','shown')
+    if(!$d -or $d.prior -lt 0 -or $d.prior -ge $d.at -or $d.span -ne ($d.at-$d.prior) -or $d.ticks -lt 0 -or $d.count -lt 0 -or $d.shown -lt 0){continue}
+    $position=if($d.at -le $anchor){'ENDED_AT_OR_BEFORE_SAMPLE'}elseif($d.prior -lt $anchor){'STRADDLES_SAMPLE'}else{'AFTER_SAMPLE'}
+    $cpu.Add([pscustomobject]@{startTicks=$d.prior;endTicks=$d.at;startSecondsFromSample=($d.prior-$anchor)/$clock;endSecondsFromSample=($d.at-$anchor)/$clock;durationSeconds=$d.span/$clock;combinedProcessCpuTicks=$d.ticks;combinedProcessCpuPercent=100.0*$d.ticks/$d.span;processCount=$d.count;shown=$d.shown;position=$position})
+   }
+   {$_ -in @('p1603-shub','p1604-shub-rearm')} {
+    if($tag -eq 'p1603-shub'){$d=Get-P1604NumericFields $body @('at','boundary','retry','hard','last_at','deadline','flags')}
+    else{$d=Get-P1604NumericFields $body @('at','pre','post','pending_low','clean')}
+    if(!$d -or $d.at -gt $anchor -or @($d.Values|Where-Object {$_ -lt 0}).Count){continue}
+    $last=if($tag -eq 'p1603-shub' -and $d.last_at -gt 0 -and $d.last_at -le $d.at){($anchor-$d.last_at)/$clock}else{$null}
+    $ssp.Add([pscustomobject]@{kind=$tag;ticks=$d.at;secondsBeforeSample=($anchor-$d.at)/$clock;lastRecoverySecondsBeforeSample=$last;data=$d})
+   }
+  }
+ }
+ $markersByTime=@($markers.ToArray()|Sort-Object -Property {$_.at},{$_.event})
+ $result.ipc.controls.genericMarkerTicks=@($markersByTime|Where-Object {$_.event -in @(1,2)}|Select-Object -Last 8|ForEach-Object {$_.at})
+ if($result.ipc.controls.quietAggregateRows){$result.ipc.controls.status='INCONCLUSIVE_QUIET_AGGREGATES_NOT_A_MATCHED_WINDOW'}
+ foreach($marker in ($markersByTime|Select-Object -Last 8)){
+  $matchW=@($windows.ToArray()|Where-Object {$_.event -eq $marker.event -and $_.crossing -eq $marker.at})
+  $matchL=@($legacy.ToArray()|Where-Object {$_.event -eq $marker.event -and $_.crossing -eq $marker.at})
+  $w=if($matchW.Count -eq 1){$matchW[0]}else{$null}
+  $scope=if($matchW.Count -gt 1){'CONFLICTING_WINDOW_ROWS'}elseif($w){'BOUNDED_RETAINED_DEQUEUES'}elseif($matchL.Count -eq 1){'LEGACY_BOUNDED_SUMMARY'}elseif($matchL.Count -gt 1){'CONFLICTING_LEGACY_SUMMARIES'}else{'UNKNOWN_NO_WINDOW_SUMMARY'}
+  $until=if($w){$w.at}else{$marker.at+3900000}
+  $recv=@($edges.ToArray()|Where-Object {
+   $_.event -eq $marker.event -and $_.at -ge ($marker.at-13000000) -and $_.at -le $until -and [bool]$_.pre -eq ($_.at -lt $marker.at)
+  }|Sort-Object -Property {$_.at})
+  $observed=@($recv|Select-Object -Last 8|ForEach-Object {
+   [pscustomobject]@{ticks=$_.at;msFromMarker=($_.at-$marker.at)/26000.0;secondsFromThermalSample=($_.at-$anchor)/$clock;pre=([bool]$_.pre);receiverCohort=$_.cohort;receiverPid=$_.receiver;receiverIdentity=$(if($_.identity -gt 0){$_.identity}else{$null});senderPid=$(if($_.sender -gt 0){$_.sender}else{$null});messageId=$_.id}
+  })
+  $group=@($groups.ToArray()|Where-Object {$_.event -eq $marker.event -and $_.crossing -eq $marker.at}|Select-Object -First 6)
+  $result.ipc.events+=@([pscustomobject]@{event=$marker.event;ticks=$marker.at;secondsBeforeSample=($anchor-$marker.at)/$clock;work=$marker.work;load=$marker.load;coverage=$scope;window=$w;legacySummary=$(if($matchL.Count -eq 1){$matchL[0]}else{$null});legacyGroups=$group;receives=$observed;omittedReceives=$recv.Count-$observed.Count})
+ }
+ $result.ipc.omittedEvents=[Math]::Max(0,$markersByTime.Count-8)
+ $result.ipc.coverage=if($result.ipc.events.Count){'EVENT_WINDOWS_NOT_COMPLETE_IPC'}else{'UNKNOWN_NO_RETAINED_MARKER'}
+ $result.cpu.windows=@($cpu.ToArray()|Sort-Object endTicks|Select-Object -Last 12)
+ $result.cpu.omittedWindows=$cpu.Count-$result.cpu.windows.Count
+ $result.cpu.coverage=if($cpu.Count){'AGGREGATE_PROCESS_INTERVALS_NOT_POWER'}else{'UNKNOWN_NO_INTERVAL'}
+ $result.ssp.snapshots=@($ssp.ToArray()|Sort-Object ticks|Select-Object -Last 12)
+ $result.ssp.omittedSnapshots=$ssp.Count-$result.ssp.snapshots.Count
+ $result.ssp.coverage=if($ssp.Count){'CUMULATIVE_SNAPSHOTS_NOT_THERMAL_CAUSE'}else{'UNKNOWN_NO_SSP_SNAPSHOT'}
+ return $result
 }
 function Assert-GpuObserved($G){
  Require $G @{fault=0;wake_failed=0} 'GPU'
@@ -459,6 +650,7 @@ function Get-ObservationSeconds([uint64]$DeviceTicks,[int]$ElapsedMs,[int]$Reque
  return [int][Math]::Min(480,[Math]::Max($Requested,[Math]::Ceiling(480-$bootAge+$ElapsedMs/1000.0)))
 }
 $script:explicitSeconds=$PSBoundParameters.ContainsKey('Seconds')
+$script:p1604HostPath=$PSCommandPath
 function Invoke-Smoke{
  New-Item -ItemType Directory -Path $OutDir -Force|Out-Null
  $script:sp=$null;$script:log=$null;$script:tail='';$script:lastTemp=$null
@@ -472,6 +664,11 @@ function Invoke-Smoke{
    $script:report.jobAudit87=@{scope='HOST_FILE_NOT_LIVE_DOMAIN';sha256=(Get-FileHash -LiteralPath $dst87 -Algorithm SHA256).Hash;file='P1604-JOB-AUDIT.txt'}
   }
  }catch{$script:report.jobAudit87='COPY_FAILED'}
+ try{
+  $script:report.hostKitPresence1604=Get-P1604KitPresence $PSScriptRoot
+  $absent=@($script:report.hostKitPresence1604.Keys|Where-Object {!$script:report.hostKitPresence1604[$_]})
+  if($absent.Count){Write-Warning ('Host kit missing: '+($absent -join ', ')+'. Capture will continue; matching offline symbols or verification may be unavailable.')}
+ }catch{$script:report.hostKitPresence1604=@{status='PRESENCE_CHECK_FAILED'}}
  $script:clock=[Diagnostics.Stopwatch]::StartNew()
  try{
   $script:log=[IO.StreamWriter]::new((Join-Path $OutDir 'serial.log'),$false,[Text.UTF8Encoding]::new($false));$script:log.AutoFlush=$true
@@ -883,13 +1080,14 @@ function Invoke-Smoke{
   $script:report.elapsedMs=$script:clock.ElapsedMilliseconds
   if($script:sp){if($script:sp.IsOpen){$script:sp.Close()};$script:sp.Dispose()}
   if($script:log){$script:log.Dispose()}
+  try{$script:report.hostProvenance1604=Get-P1604HostProvenance $script:p1604HostPath $PSScriptRoot}catch{$script:report.hostProvenance1604=@{scope='HOST_FILES_ONLY_NOT_LIVE_DEVICE';status='PROVENANCE_READ_FAILED'}}
   # Summarize only existing serial lines, no additional device requests.
   try{
    $raw=Join-Path $OutDir 'serial.log'
    if(Test-Path -LiteralPath $raw){
     try{
      $profileRaw=Join-Path $OutDir 'cpu-profile-raw.txt'
-     $profileRows=@(Select-String -LiteralPath $raw -Pattern 'p1588-(phase|burst|pc|sys|ipc|stack|image)|p1589-(module|edge|path|hid)|p1590-(main|cache-map|user-cache|edge-group)|p1591-(username|event)|p1592-(libinfo|registration)|p1593-(backend|skeleton|store|fs)|p1594-(early|bin)|p1595-(scratch|wake-pc)|p1596-(stage|ufs|bus|idle-window|idle-core|cpu-burst|cpu-top|name-cache|hid-ready)|p1597-(timer|callback|cmu|gnss-wait)|p1598-(hsi|spi|idle-refuse|idle-skip)|p1599-(wait|wait-coverage|usb|touch-wait|camera-wait|spi-bus|spi-coverage)|p1600-(bt|haptic|wifi|abox|shub|lx)|p1601-(bt|ticker|touch|net|spi)|p1602-(shub|usb|usb-deny|wifi|hid|hid-rates|gnss)|p1603-(shub|usb|spi|hid-client|mag-notify)|p1604-(shub-rearm|wait-total|path-repeat|xattr-repeat|fs-result|burst-start|burst-work)'|ForEach-Object {$_.Line})
+     $profileRows=@(Select-String -LiteralPath $raw -Pattern 'p1588-(phase|burst|pc|sys|ipc|stack|image)|p1589-(module|edge|path|hid)|p1590-(main|cache-map|user-cache|edge-group)|p1591-(username|event)|p1592-(libinfo|registration)|p1593-(backend|skeleton|store|fs)|p1594-(early|bin)|p1595-(scratch|wake-pc)|p1596-(stage|ufs|bus|idle-window|idle-core|cpu-burst|cpu-top|name-cache|hid-ready)|p1597-(timer|callback|cmu|gnss-wait)|p1598-(hsi|spi|idle-refuse|idle-skip)|p1599-(wait|wait-coverage|usb|touch-wait|camera-wait|spi-bus|spi-coverage)|p1600-(bt|haptic|wifi|abox|shub|lx)|p1601-(bt|ticker|touch|net|spi)|p1602-(shub|usb|usb-deny|wifi|hid|hid-rates|gnss)|p1603-(shub|usb|spi|hid-client|mag-notify)|p1604-(shub-rearm|wait-total|path-repeat|xattr-repeat|fs-result|burst-start|burst-work|ipc-window)'|ForEach-Object {$_.Line})
      $profileRows|Set-Content -LiteralPath $profileRaw -Encoding UTF8
      if(!$profileRows.Count){[IO.File]::WriteAllText($profileRaw,'')}
      $script:report.p1589BootLifecycle=@(Select-String -LiteralPath $raw -Pattern 'NSNull applyUIMode|discrete prox service|backboardd.*exited due to SIGABRT|SpringBoard.*backboardd respawn|p1589-hid:'|Select-Object -First 64|ForEach-Object {$_.Line})
@@ -911,7 +1109,7 @@ function Invoke-Smoke{
      $script:report.p1596Idle=@(Select-String -LiteralPath $raw -Pattern 'p1596-idle-(window|core):'|Select-Object -Last 32|ForEach-Object {$_.Line})
      $script:report.p1596Burst=@(Select-String -LiteralPath $raw -Pattern 'p1596-cpu-(burst|top):'|Select-Object -Last 90|ForEach-Object {$_.Line})
      $script:report.p1596NameCache=@(Select-String -LiteralPath $raw -Pattern 'p1596-name-cache:'|Select-Object -Last 16|ForEach-Object {$_.Line})
-     $script:report.p1604Evidence=@(Select-String -LiteralPath $raw -Pattern 'p1604-(shub-rearm|wait-total|path-repeat|xattr-repeat|fs-result|burst-start|burst-work):'|Select-Object -Last 160|ForEach-Object {$_.Line})
+     $script:report.p1604Evidence=@(Select-String -LiteralPath $raw -Pattern 'p1604-(shub-rearm|wait-total|path-repeat|xattr-repeat|fs-result|burst-start|burst-work|ipc-window):'|Select-Object -Last 160|ForEach-Object {$_.Line})
      $script:report.p1603Drivers=@(Select-String -LiteralPath $raw -Pattern 'p1603-(shub|usb|spi|hid-client|mag-notify):'|Select-Object -Last 150|ForEach-Object {$_.Line})
      $script:report.p1602Drivers=@(Select-String -LiteralPath $raw -Pattern 'p1602-(shub|usb|usb-deny|wifi|hid|hid-rates|gnss):'|Select-Object -Last 150|ForEach-Object {$_.Line})
      $script:report.p1601Drivers=@(Select-String -LiteralPath $raw -Pattern 'p1601-(bt|ticker|touch|net|spi):'|Select-Object -Last 100|ForEach-Object {$_.Line})
@@ -931,8 +1129,7 @@ function Invoke-Smoke{
      $parser=Join-Path $PSScriptRoot 'p1604-profile.mjs'
      $index=Join-Path $PSScriptRoot 'P1604-SYMBOLS.json.gz'
        $script:report.p1591IndexPresent=Test-Path -LiteralPath $index -PathType Leaf
-       if(!$script:report.p1591IndexPresent){Write-Warning 'P1604-SYMBOLS.json.gz missing; retain raw evidence and copy the exact encrypted-installer metadata for offline resolution.'}
-       else{
+       if($script:report.p1591IndexPresent){
         try{
          $indexDest=Join-Path $OutDir 'P1604-SYMBOLS.json.gz'
          if([IO.Path]::GetFullPath($index) -ne [IO.Path]::GetFullPath($indexDest)){Copy-Item -LiteralPath $index -Destination $indexDest -Force}
@@ -941,9 +1138,11 @@ function Invoke-Smoke{
         }catch{$script:report.p1591IndexRetained=$false;$script:report.p1591IndexError=$_.Exception.Message}
        }
      $node=Get-Command node -ErrorAction SilentlyContinue
-     if(!$node){$script:report.p1588Profile.rawOnlyReason='NODE_NOT_FOUND'}
-      elseif(!(Test-Path -LiteralPath $parser -PathType Leaf)){$script:report.p1588Profile.rawOnlyReason='PARSER_FILE_NOT_FOUND'}
-      if($node -and (Test-Path -LiteralPath $parser -PathType Leaf)){
+     $refusal1604=Get-P1604OfflineSymbolizerRefusal $script:report.hostProvenance1604
+     if($refusal1604){$script:report.p1588Profile.rawOnlyReason=$refusal1604;Write-Warning 'Offline symbolization skipped because the supplied host manifest hash differs; raw evidence is retained.'}
+     elseif(!$node){$script:report.p1588Profile.rawOnlyReason='NODE_NOT_FOUND'}
+     elseif(!(Test-Path -LiteralPath $parser -PathType Leaf)){$script:report.p1588Profile.rawOnlyReason='PARSER_FILE_NOT_FOUND'}
+     else{
       if(Test-Path -LiteralPath $index -PathType Leaf){
        $script:report.p1588Profile.indexSha256=(Get-FileHash -LiteralPath $index -Algorithm SHA256).Hash
        & $node.Source $parser $raw $OutDir $index
@@ -954,6 +1153,7 @@ function Invoke-Smoke{
     }catch{$script:report.p1588Profile=@{status='PARSER_ERROR';error=$_.Exception.Message}}
     try{
       $retained1604=@(Get-Content -LiteralPath $raw)
+      try{$script:report.alignedEvidence1604=Get-P1604AlignedEvidence $retained1604 $script:report.thermalDecision1604 $script:report.temperatures}catch{$script:report.alignedEvidence1604=@{status='OFFLINE_ALIGNMENT_FAILED'}}
       if($script:report.thermalDecision1604 -and $script:report.thermalDecision1604.sampleTicks){
        try{$script:report.preStopWindow1604=Get-P1604PreStopWindow $retained1604 $script:report.thermalDecision1604.sampleTicks}catch{$script:report.preStopWindow1604=@{status='TRACE_PARSE_FAILED'}}
       }
