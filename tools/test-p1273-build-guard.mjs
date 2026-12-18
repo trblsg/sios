@@ -146,7 +146,7 @@ check(guard,p78+' p1278=1',rev8ref,metal,false,'P1278 requires exact Rev8.1 bran
 check(guard,p78+' p1278_panel_mode=2',rev8ref,metal,false,'forbids boot-time control');
 check(guard,p78+' p1277_psci=1',rev8ref,metal,false,'PSCI opt-in disabled');
 check(guard,p78,rev8ref,metal,false,'paired source missing');
-const p79=p78+' p1279=1',rev9ref='s9/p16-4-poster-rearm';
+const p79=p78+' p1279=1',rev9ref='s9/p16-4-burst-trace';
 check(budget,p79,rev9ref,metal,true,'274 / 280 bytes');
 check(budget,p79+' w43=1',rev9ref,metal,true,'280 / 280 bytes');
 const p46=p79.replace('p1278=1','p1278=2')+' c46=1';
@@ -440,7 +440,7 @@ assert(workflow.includes('P127545 native linked EFI marker verified'));
 // P1604 adds SSP reporting but retains earlier USB and SPI reporters.
 const p1604NativeMarkers = workflow.match(/^\s*for sym in (p1279_revision .*); do$/m)?.[1].split(/\s+/);
 assert(p1604NativeMarkers, 'linked P1279/P1604 marker guard must exist');
-for (const marker of ['p1604_revision', 'hakios_p1604_shub_report', 'hakios_p1602_usb_report', 'hakios_p1601_spi_report']) {
+for (const marker of ['p1604_revision', 'hakios_p1604_shub_report', 'hakios_p1602_usb_report', 'hakios_p1601_spi_report', 'p1604-burst-start:', 'p1604-burst-work:']) {
     assert(p1604NativeMarkers.includes(marker), `linked marker guard must keep ${marker}`);
 }
 for (const marker of ['hakios_p1604_usb_report', 'hakios_p1604_spi_report']) {

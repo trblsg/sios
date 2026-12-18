@@ -131,6 +131,64 @@ function Get-CoolStop($T,$Previous=$null){
  }
  return ''
 }
+function New-P1604ThermalTrace($Current,$Previous,[string]$Reason){
+ # Supplemental evidence only. Get-CoolStop remains the sole stop decision.
+ $sample=Number $Current 'sample'
+ $trace=[ordered]@{version=1;scope='existing_tmu_samples_no_new_reads';reason=$Reason;sampleTicks=$sample;bootSeconds=[double]$sample/26000000;ageMs=(Number $Current 'age_ms');zonesMilliC=[ordered]@{};slopesMilliCPerSecond=[ordered]@{};triggerZone=$null}
+ foreach($zone in @('big','little','gpu')){$trace.zonesMilliC[$zone]=Number $Current $zone}
+ if(!$Previous){return $trace}
+ $prev=Number $Previous 'sample'
+ if($sample -le $prev){return $trace}
+ $dt=[double]($sample-$prev)/26000000
+ $trace.previousSampleTicks=$prev
+ $trace.deltaSeconds=$dt
+ foreach($zone in @('big','little','gpu')){
+  $rate=([double]$Current[$zone]-[double]$Previous[$zone])/$dt
+  $trace.slopesMilliCPerSecond[$zone]=$rate
+  if(!$trace.triggerZone -and $Reason -eq 'RAPID_RISE' -and $dt -ge 0.5 -and $dt -le 10 -and $rate -ge 2000){$trace.triggerZone=$zone}
+ }
+ return $trace
+}
+function Get-P1604PreStopWindow([string[]]$Lines,[uint64]$EndTicks){
+ # Offline only. Keep numeric, allowlisted fields; no paths, symbols or pointers.
+ $lo=if($EndTicks -ge 520000000){$EndTicks-520000000}else{[uint64]0}
+ $coverage=[ordered]@{mainRows=0;cacheRows=0;xpcClockRows=0}
+ $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+ $rows=[Collections.Generic.Queue[object]]::new()
+ $fields=@{
+  'p1591-event'=@('event','work','load')
+  'p1604-burst-start'=@('event','big_mc','little_mc','big_load','little_load')
+  'p1604-burst-work'=@('start','event','stage','read','rename','getattr','xattr','noattr','ulock','kevent','fs_cpu','fs_timed','rb_cpu','rb_timed','pb_mixed','rb_mixed')
+  'p1596-stage'=@('big','little','big_khz','little_khz','big_load','little_load','floor_state','floor_guard')
+  'p1596-ufs'=@('req','native','writes','inflight')
+  'p1596-bus'=@('valid','mif','int','intcam','cam','disp','aud')
+  'p1604-fs-result'=@('phase','code','calls','noattr','noent','other','restart')
+  'p1604-xattr-repeat'=@('phase','seen','sampled','retained','distinct','top','dropped')
+  'p1604-path-repeat'=@('phase','seen','sampled','retained','distinct','top','dropped')
+ }
+ foreach($line in $Lines){
+  if($line -match '^p1590-main:'){$coverage.mainRows++}
+  if($line -match '^p1590-cache-map:'){$coverage.cacheRows++}
+  if($line -match '^p1585-xpc-clock:'){$coverage.xpcClockRows++}
+  if($line -notmatch '^(p1591-event|p1596-(?:stage|ufs|bus)|p1604-(?:fs-result|xattr-repeat|path-repeat|burst-start|burst-work)):\s+(.+)$'){continue}
+  $tag=$Matches[1];$body=$Matches[2]
+  $stamp=[regex]::Match($body,'(?:^|\s)(?:at|snapshot)=(\d{1,18})(?=\s|$)')
+  if(!$stamp.Success){continue}
+  $tick=[uint64]$stamp.Groups[1].Value
+  if($tick -lt $lo -or $tick -gt $EndTicks){continue}
+  $values=[ordered]@{}
+  foreach($kv in [regex]::Matches($body,'(?:^|\s)([a-z_]+)=(-?\d{1,18})(?=\s|$)')){
+   $k=$kv.Groups[1].Value
+   if($fields[$tag] -contains $k){$values[$k]=[int64]$kv.Groups[2].Value}
+  }
+  if(!$values.Count){continue}
+  $key=$tag+':'+$tick+':'+(($values.GetEnumerator()|ForEach-Object {$_.Key+'='+$_.Value}) -join ',')
+  if(!$seen.Add($key)){continue}
+  if($rows.Count -ge 32){[void]$rows.Dequeue()}
+  $rows.Enqueue([pscustomobject]@{kind=$tag;ticks=$tick;secondsBeforeStop=[double]($EndTicks-$tick)/26000000;data=$values})
+ }
+ return [ordered]@{version=1;scope='same_capture_device_ticks_near_stop_not_causation';windowSeconds=20;markerCounts=$coverage;distinctRows=$seen.Count;omittedRows=$seen.Count-$rows.Count;rows=@($rows.ToArray()|Sort-Object ticks)}
+}
 function Assert-GpuObserved($G){
  Require $G @{fault=0;wake_failed=0} 'GPU'
  foreach($k in @('active','domain','safe','mode','gates','jobs','off_ms')){[void](Number $G $k)}
@@ -349,7 +407,10 @@ function Read-Temperature($Previous=$null){
  $t=Read-Map 'p1530_temperature'
  $script:report.temperatures+=@(@{elapsedMs=$script:clock.ElapsedMilliseconds;values=$t})
  $stop=Get-CoolStop $t $Previous
- if($stop){throw $stop}
+ if($stop){
+  try{$script:report.thermalDecision1604=New-P1604ThermalTrace $t $Previous $stop}catch{}
+  throw $stop
+ }
  return $t
 }
 function Read-Checked([string]$Name){
@@ -828,7 +889,7 @@ function Invoke-Smoke{
    if(Test-Path -LiteralPath $raw){
     try{
      $profileRaw=Join-Path $OutDir 'cpu-profile-raw.txt'
-     $profileRows=@(Select-String -LiteralPath $raw -Pattern 'p1588-(phase|burst|pc|sys|ipc|stack|image)|p1589-(module|edge|path|hid)|p1590-(main|cache-map|user-cache|edge-group)|p1591-(username|event)|p1592-(libinfo|registration)|p1593-(backend|skeleton|store|fs)|p1594-(early|bin)|p1595-(scratch|wake-pc)|p1596-(stage|ufs|bus|idle-window|idle-core|cpu-burst|cpu-top|name-cache|hid-ready)|p1597-(timer|callback|cmu|gnss-wait)|p1598-(hsi|spi|idle-refuse|idle-skip)|p1599-(wait|wait-coverage|usb|touch-wait|camera-wait|spi-bus|spi-coverage)|p1600-(bt|haptic|wifi|abox|shub|lx)|p1601-(bt|ticker|touch|net|spi)|p1602-(shub|usb|usb-deny|wifi|hid|hid-rates|gnss)|p1603-(shub|usb|spi|hid-client|mag-notify)|p1604-(shub-rearm|wait-total|path-repeat|xattr-repeat|fs-result)'|ForEach-Object {$_.Line})
+     $profileRows=@(Select-String -LiteralPath $raw -Pattern 'p1588-(phase|burst|pc|sys|ipc|stack|image)|p1589-(module|edge|path|hid)|p1590-(main|cache-map|user-cache|edge-group)|p1591-(username|event)|p1592-(libinfo|registration)|p1593-(backend|skeleton|store|fs)|p1594-(early|bin)|p1595-(scratch|wake-pc)|p1596-(stage|ufs|bus|idle-window|idle-core|cpu-burst|cpu-top|name-cache|hid-ready)|p1597-(timer|callback|cmu|gnss-wait)|p1598-(hsi|spi|idle-refuse|idle-skip)|p1599-(wait|wait-coverage|usb|touch-wait|camera-wait|spi-bus|spi-coverage)|p1600-(bt|haptic|wifi|abox|shub|lx)|p1601-(bt|ticker|touch|net|spi)|p1602-(shub|usb|usb-deny|wifi|hid|hid-rates|gnss)|p1603-(shub|usb|spi|hid-client|mag-notify)|p1604-(shub-rearm|wait-total|path-repeat|xattr-repeat|fs-result|burst-start|burst-work)'|ForEach-Object {$_.Line})
      $profileRows|Set-Content -LiteralPath $profileRaw -Encoding UTF8
      if(!$profileRows.Count){[IO.File]::WriteAllText($profileRaw,'')}
      $script:report.p1589BootLifecycle=@(Select-String -LiteralPath $raw -Pattern 'NSNull applyUIMode|discrete prox service|backboardd.*exited due to SIGABRT|SpringBoard.*backboardd respawn|p1589-hid:'|Select-Object -First 64|ForEach-Object {$_.Line})
@@ -850,7 +911,7 @@ function Invoke-Smoke{
      $script:report.p1596Idle=@(Select-String -LiteralPath $raw -Pattern 'p1596-idle-(window|core):'|Select-Object -Last 32|ForEach-Object {$_.Line})
      $script:report.p1596Burst=@(Select-String -LiteralPath $raw -Pattern 'p1596-cpu-(burst|top):'|Select-Object -Last 90|ForEach-Object {$_.Line})
      $script:report.p1596NameCache=@(Select-String -LiteralPath $raw -Pattern 'p1596-name-cache:'|Select-Object -Last 16|ForEach-Object {$_.Line})
-     $script:report.p1604Evidence=@(Select-String -LiteralPath $raw -Pattern 'p1604-(shub-rearm|wait-total|path-repeat|xattr-repeat|fs-result):'|Select-Object -Last 160|ForEach-Object {$_.Line})
+     $script:report.p1604Evidence=@(Select-String -LiteralPath $raw -Pattern 'p1604-(shub-rearm|wait-total|path-repeat|xattr-repeat|fs-result|burst-start|burst-work):'|Select-Object -Last 160|ForEach-Object {$_.Line})
      $script:report.p1603Drivers=@(Select-String -LiteralPath $raw -Pattern 'p1603-(shub|usb|spi|hid-client|mag-notify):'|Select-Object -Last 150|ForEach-Object {$_.Line})
      $script:report.p1602Drivers=@(Select-String -LiteralPath $raw -Pattern 'p1602-(shub|usb|usb-deny|wifi|hid|hid-rates|gnss):'|Select-Object -Last 150|ForEach-Object {$_.Line})
      $script:report.p1601Drivers=@(Select-String -LiteralPath $raw -Pattern 'p1601-(bt|ticker|touch|net|spi):'|Select-Object -Last 100|ForEach-Object {$_.Line})
@@ -880,7 +941,9 @@ function Invoke-Smoke{
         }catch{$script:report.p1591IndexRetained=$false;$script:report.p1591IndexError=$_.Exception.Message}
        }
      $node=Get-Command node -ErrorAction SilentlyContinue
-     if($node -and (Test-Path -LiteralPath $parser -PathType Leaf)){
+     if(!$node){$script:report.p1588Profile.rawOnlyReason='NODE_NOT_FOUND'}
+      elseif(!(Test-Path -LiteralPath $parser -PathType Leaf)){$script:report.p1588Profile.rawOnlyReason='PARSER_FILE_NOT_FOUND'}
+      if($node -and (Test-Path -LiteralPath $parser -PathType Leaf)){
       if(Test-Path -LiteralPath $index -PathType Leaf){
        $script:report.p1588Profile.indexSha256=(Get-FileHash -LiteralPath $index -Algorithm SHA256).Hash
        & $node.Source $parser $raw $OutDir $index
@@ -890,7 +953,11 @@ function Invoke-Smoke{
      }
     }catch{$script:report.p1588Profile=@{status='PARSER_ERROR';error=$_.Exception.Message}}
     try{
-     $script:report.bootXpc85=Get-BootXpc85 @(Get-Content -LiteralPath $raw)
+      $retained1604=@(Get-Content -LiteralPath $raw)
+      if($script:report.thermalDecision1604 -and $script:report.thermalDecision1604.sampleTicks){
+       try{$script:report.preStopWindow1604=Get-P1604PreStopWindow $retained1604 $script:report.thermalDecision1604.sampleTicks}catch{$script:report.preStopWindow1604=@{status='TRACE_PARSE_FAILED'}}
+      }
+      $script:report.bootXpc85=Get-BootXpc85 $retained1604
      $script:report.bootXpc85|ConvertTo-Json -Depth 10|Set-Content -LiteralPath (Join-Path $OutDir 'boot-xpc.json') -Encoding UTF8
     }catch{$script:report.bootXpc85=@{coverage='PARSER_ERROR';error=$_.Exception.Message}}
     $render=@(Select-String -LiteralPath $raw -Pattern '^p1550-render: ctx=')

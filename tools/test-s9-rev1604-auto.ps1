@@ -14,6 +14,38 @@ $z=$t.Clone();$z.age_ms='2001';Check (Get-CoolStop $z) 'INVALID_OR_STALE_TMU'
 $z=$t.Clone();$z.valid='0';Check (Get-CoolStop $z) 'INVALID_OR_STALE_TMU'
 $z=$t.Clone();$z.state='3';Check (Get-CoolStop $z) 'THERMAL_LIMIT'
 $z=$t.Clone();$z.sample='52000000';$z.big='64000';Check (Get-CoolStop $z $t) 'RAPID_RISE'
+$trace1604=New-P1604ThermalTrace $z $t 'RAPID_RISE'
+Check $trace1604.triggerZone 'big'
+Check $trace1604.deltaSeconds 1
+Check $trace1604.slopesMilliCPerSecond.big 2000
+Check ($null -eq (New-P1604ThermalTrace $t $t 'RAPID_RISE').triggerZone) $true
+$end1604=[uint64](350*26000000L)
+$inside1604=$end1604-26000000
+$l1604="p1591-event: event=3 at=$inside1604 work=104 load=353 path=private"
+$events1604=@($l1604,$l1604,"p1591-event: event=3 at=$($end1604+1) work=1 load=1",'p1591-event: event=3 at=1 work=1 load=1','p1590-main: observed','p1585-xpc-clock: observed')
+$window1604=Get-P1604PreStopWindow $events1604 $end1604
+Check $window1604.rows.Count 1
+Check $window1604.rows[0].secondsBeforeStop 1
+Check $window1604.rows[0].data.load 353
+Check ($window1604.rows[0].data.Contains('path')) $false
+Check $window1604.markerCounts.mainRows 1
+Check $window1604.markerCounts.cacheRows 0
+Check $window1604.markerCounts.xpcClockRows 1
+$native1604=Get-P1604PreStopWindow @(
+ "p1604-burst-start: at=$($inside1604-100) event=3 big_mc=62000 little_mc=60600 big_load=41 little_load=2 scope=cached_not_cause",
+ "p1604-burst-work: at=$inside1604 start=$($inside1604-100) event=3 stage=1 read=130 rename=15 getattr=169 xattr=5 noattr=2 ulock=9 kevent=3 fs_cpu=55 fs_timed=2 rb_cpu=20 rb_timed=1 pb_mixed=0 rb_mixed=0 forbidden=22 scope=relaxed_sampled_not_cause"
+) $end1604
+Check $native1604.rows.Count 2
+Check $native1604.rows[0].data.big_mc 62000
+Check $native1604.rows[1].data.ulock 9
+Check $native1604.rows[1].data.kevent 3
+Check $native1604.rows[1].data.start ($inside1604-100)
+Check ($native1604.rows[1].data.Contains('forbidden')) $false
+$over1604=0..40|ForEach-Object {"p1604-fs-result: phase=5 snapshot=$($inside1604+$_) code=234 calls=$_ noattr=0"}
+$bounded1604=Get-P1604PreStopWindow @($over1604) $end1604
+Check $bounded1604.rows.Count 32
+Check $bounded1604.omittedRows 9
+'PASS P1604 supplemental thermal decision and bounded offline pre-stop trace'
 $g=@{fault='0';wake_failed='0';active='1';domain='0';safe='0';mode='3';auto='0';limit='24';gates='1';jobs='0';off_ms='1000'}
 Assert-GpuObserved $g
 $g.domain='1';$g.safe='1';$g.jobs='1';Assert-GpuObserved $g
