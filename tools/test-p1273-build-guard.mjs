@@ -437,6 +437,15 @@ check(guard,p545+' p127545_panel=1',ref,metal,false,'forbids boot-time control')
 check(guard,p545,ref,metal,false,'paired source missing');
 assert(workflow.includes('P127545 native linked $d kernel markers verified'));
 assert(workflow.includes('P127545 native linked EFI marker verified'));
+// P1604 adds SSP reporting but retains earlier USB and SPI reporters.
+const p1604NativeMarkers = workflow.match(/^\s*for sym in (p1279_revision .*); do$/m)?.[1].split(/\s+/);
+assert(p1604NativeMarkers, 'linked P1279/P1604 marker guard must exist');
+for (const marker of ['p1604_revision', 'hakios_p1604_shub_report', 'hakios_p1602_usb_report', 'hakios_p1601_spi_report']) {
+    assert(p1604NativeMarkers.includes(marker), `linked marker guard must keep ${marker}`);
+}
+for (const marker of ['hakios_p1604_usb_report', 'hakios_p1604_spi_report']) {
+    assert(!p1604NativeMarkers.includes(marker), `pinned P1604 does not implement ${marker}`);
+}
 await runIndependent();
 // Execute the actual source-lock shell block with synthetic git identities.
 // Only the test-created scratch directory is removed.
