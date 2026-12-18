@@ -1617,12 +1617,26 @@ jobs:
           if [ ! -f "$P/libvulkan_panfrost.dylib" ] || [ ! -x "$P/vk_smoke" ] ||
              { [ "$P12751_DUAL" = 1 ] && { [ ! -s "$P/libvulkan_panfrost_opt.dylib" ] || [ ! -x "$P/vk_smoke_opt" ] || [ ! -s "$P/p12751-verify.json" ] || [ ! -s "$P/p12751-null-plan.json" ]; }; }; then
             echo "PanVK: Mesa 25.0.7's Vulkan driver for the Mali-G72 (tools/mk-panvk.sh)"
-            tools/mk-panvk.sh > "$W/panvk.log" 2>&1 || {
-              echo "::error::PanVK did not build"
-              grep -a -n -B3 -A15 -E "(: error:|error:|FAILED|ninja: build stopped)" "$W/panvk.log" | tail -120 || true
-              echo "== the last 80 lines of $W/panvk.log"
-              tail -80 "$W/panvk.log"
-              exit 1
+            # Keep the existing build and cache identity. The script redirects
+            # Meson/Ninja output internally, so its outer log can be empty.
+            # Trace only this build script to a separate file (no signing/packaging step).
+            BASH_XTRACEFD=9 bash -x tools/mk-panvk.sh 9>"$W/panvk-trace.log" > "$W/panvk.log" 2>&1 || {
+              rc=$?
+              echo "::error::PanVK did not build (exit=$rc)"
+              for f in "$W/panvk.log" "$W/k/xnu-deps/build/panvk/"*.log \
+                       "$W/k/xnu-deps/build/panvk/build/meson-logs/meson-log.txt" \
+                       "$W/k/xnu-deps/build/panvk/build-p12751/meson-logs/meson-log.txt"; do
+                [ -f "$f" ] || continue
+                echo "== $f ($(wc -c < "$f") bytes)"
+                grep -a -n -B3 -A15 -E "(: error:|error:|ERROR:|FAILED|fatal error|ninja: build stopped|Killed|No space left)" "$f" | tail -120 || true
+                tail -80 "$f" || true
+              done
+              echo "== last 40 lines of PanVK command trace"
+              tail -40 "$W/panvk-trace.log" || true
+              echo "== runner disk and memory"
+              df -h "$W" || true
+              free -m || true
+              exit "$rc"
             }
             tail -3 "$W/panvk.log"
           else
@@ -2127,8 +2141,11 @@ jobs:
             /mnt/w/kernel.log
             /mnt/w/userland.log
             /mnt/w/panvk.log
+            /mnt/w/panvk-trace.log
             /mnt/w/metal2vulkan.log
             /mnt/w/k/xnu-deps/*.log
             /mnt/w/k/xnu-deps/build/panvk/*.log
+            /mnt/w/k/xnu-deps/build/panvk/build/meson-logs/meson-log.txt
+            /mnt/w/k/xnu-deps/build/panvk/build-p12751/meson-logs/meson-log.txt
           retention-days: 7
           if-no-files-found: ignore

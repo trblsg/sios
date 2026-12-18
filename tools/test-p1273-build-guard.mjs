@@ -507,5 +507,32 @@ try{
     writeFileSync(resolve(profileDir,'ios-16.5.conf'),config.replace('trblsg/xnu','ananjaser1211/xnu'));
     checkX('Rev1462 rejects XNU repo drift',{},false,'XNU profile mismatch');
 }finally{rmSync(temp,{recursive:true,force:true});}
+// The real PanVK wrapper must expose redirected compiler failures without
+// accepting an incomplete driver, and retain its original exit status.
+const panBegin=workflow.indexOf('            BASH_XTRACEFD=9 bash -x tools/mk-panvk.sh');
+const panEnd=workflow.indexOf('            tail -3 "$W/panvk.log"',panBegin);
+assert(panBegin>=0&&panEnd>panBegin);
+const panBlock=workflow.slice(panBegin,panEnd);
+const panTmp=mkdtempSync(resolve('tools','.p1604-panvk-test-'));
+try{
+    const k=resolve(panTmp,'k'),b=resolve(k,'xnu-deps/build/panvk');
+    mkdirSync(resolve(k,'tools'),{recursive:true});
+    mkdirSync(resolve(b,'build-p12751/meson-logs'),{recursive:true});
+    const W=panTmp.replaceAll('\\','/');
+    function panCase(body,expected,markers){
+        writeFileSync(resolve(k,'tools/mk-panvk.sh'), '#!/bin/bash\nset -e\n'+body+'\n');
+        const r=spawnSync(bash,['-eu','-o','pipefail','-s'],{cwd:k,input:panBlock,encoding:'utf8',env:{...process.env,W}});
+        if(r.error)throw r.error;
+        assert.equal(r.status,expected,r.stdout+r.stderr);
+        for(const marker of markers)assert((r.stdout+r.stderr).includes(marker),marker+': '+r.stdout+r.stderr);
+        tests++;
+    }
+    panCase('exit 23',23,['PanVK did not build (exit=23)','PanVK command trace','exit 23']);
+    panCase('echo "FAILED: stock-object.c" > xnu-deps/build/panvk/ninja-ios.log\necho "ERROR: opt configuration" > xnu-deps/build/panvk/build-p12751/meson-logs/meson-log.txt\nexit 37',37,['FAILED: stock-object.c','ERROR: opt configuration','exit=37']);
+    panCase('echo success',0,[]);
+    assert(workflow.includes('/mnt/w/panvk-trace.log'));
+    assert(workflow.includes('/mnt/w/k/xnu-deps/build/panvk/build-p12751/meson-logs/meson-log.txt'));
+    console.log('PASS P1604 PanVK actual shell wrapper: silent failure, nested logs, success');
+}finally{rmSync(panTmp,{recursive:true,force:true});}
 assert(workflow.includes('SOURCE-MANIFEST.json | cmp - "$P/SOURCE-MANIFEST.json"'));
 console.log('P1273/P1274/P12751/P12752/P12753/P12754/P127545 installer real shell negative/budget/source lock tests:',tests,'PASS (no native compiler or device test)');
